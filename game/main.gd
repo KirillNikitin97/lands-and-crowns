@@ -6,6 +6,7 @@ const HALF_H = 16.0
 var world = World.new()
 var selected = "road"
 var speed = 1
+var inspected = Vector2i(-1,-1)
 var elapsed = 0.0
 var zoom_level = 1.0
 var pan = Vector2.ZERO
@@ -81,7 +82,9 @@ func _set_speed(value):
 func _refresh():
 	var s = world.stock
 	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread]
-	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nЛесорубу нужен лес, каменоломне — скалы (до 3 клеток)."
+	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
+	if world.buildings.has(inspected):
+		status.text = world.building_status(inspected)
 
 func project(p: Vector2) -> Vector2:
 	return pan + Vector2((p.x-p.y)*HALF_W,(p.x+p.y)*HALF_H)*zoom_level
@@ -100,7 +103,9 @@ func _unhandled_input(event):
 			pan = event.position - (event.position-pan)*zoom_level/old
 		elif event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			var p = unproject(event.position)
-			status.text = "Построено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
+			inspected = p
+			if not world.buildings.has(p):
+				status.text = "Построено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
 			_refresh()
 	if event is InputEventMouseMotion:
 		if dragging:
@@ -121,6 +126,8 @@ func _process(delta):
 		elapsed -= 2.0
 		world.step()
 		_refresh()
+	if speed > 0:
+		queue_redraw()
 
 func _diamond(center: Vector2, color: Color):
 	var w = HALF_W*zoom_level
@@ -168,6 +175,16 @@ func _draw():
 			if kind != "" and kind != "road":
 				_draw_building(c,kind)
 
+	# Carriers interpolate between the last two simulation cells.
+	for carrier in world.carriers:
+		var position_on_map = Vector2(carrier.prev).lerp(Vector2(carrier.pos),clampf(elapsed/2.0,0.0,1.0))
+		var c = project(position_on_map)
+		draw_circle(c,4*zoom_level,Color("#4c4734"))
+		draw_line(c+Vector2(0,-2)*zoom_level,c+Vector2(0,-12)*zoom_level,Color("#466786"),5*zoom_level)
+		draw_circle(c+Vector2(0,-15)*zoom_level,3.5*zoom_level,Color("#e4c29a"))
+		if not carrier.job.is_empty() and carrier.job.loaded:
+			draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
+
 func _draw_building(c: Vector2, kind: String):
 	if kind == "farm":
 		_diamond(c,Color("#bda74b"))
@@ -186,6 +203,8 @@ func _draw_building(c: Vector2, kind: String):
 		roof = Color("#777d7a")
 	elif kind == "woodcutter":
 		roof = Color("#a17b3d")
+	elif kind == "warehouse":
+		roof = Color("#536c82")
 	_shape(c,[left+up,Vector2(0,-19)+up,right+up,front+up],roof)
 	_shape(c,[front+up,Vector2(0,-19)+up,right+up],roof.lightened(0.20))
 	if kind == "mill":

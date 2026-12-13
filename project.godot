@@ -4,7 +4,7 @@ config_version=5
 config/name="Lands & Crowns"
 run/main_scene="res://game/main.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
-config/version="0.0.1"
+config/version="0.0.2"
 
 [display]
 window/size/viewport_width=1280
