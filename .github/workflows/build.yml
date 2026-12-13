@@ -32,6 +32,8 @@ jobs:
         run: godot --headless --path . --editor --import
       - name: Test world simulation
         run: godot --headless --path . --script res://tests/world_test.gd
+      - name: Test full peaceful campaign
+        run: godot --headless --path . --script res://tests/campaign_test.gd
       - name: Smoke test main scene
         run: |
           set -o pipefail

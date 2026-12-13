@@ -207,7 +207,7 @@ func can_build(p: Vector2i, kind: String) -> bool:
 	if not DEFINITIONS.has(kind) or terrain.get(p, "") != ("water" if kind == "bridge" else "grass") or buildings.has(p):
 		return false
 	var d = DEFINITIONS[kind]
-	return stock.wood >= d.wood and stock.stone >= d.stone
+	return build_budget("wood") >= d.wood and build_budget("stone") >= d.stone
 
 func build(p: Vector2i, kind: String) -> bool:
 	if not can_build(p, kind):
@@ -556,6 +556,8 @@ func _advance_sites():
 			continue
 		sites[p].progress += 1
 		if sites[p].progress >= 3:
+			for good in ["wood","stone"]:
+				consumed[good] += inventory[p].get(good,0)
 			inventory[p].clear()
 			sites.erase(p)
 			workers.erase(p)
@@ -947,3 +949,9 @@ func logistics_report() -> String:
 	if blocked == 0:
 		lines.append("Нет выявленных заторов производства")
 	return "\n".join(lines)
+
+func build_budget(good: String) -> int:
+	var committed = 0
+	for p in sites:
+		committed += maxi(0,sites[p].get(good,0)-inventory[p].get(good,0)-reserved(p,good,true))
+	return maxi(0,stock.get(good,0)-committed)

@@ -162,6 +162,9 @@ func _initialize():
 	if not check(auto_clone.restore(automatic.snapshot()) and auto_clone.snapshot() == automatic.snapshot(),"auto trade save"): return
 	automatic.clear_trade_rule(auto_market)
 	if not check(not automatic.trade_rules.has(auto_market),"disable rule"): return
+	var budget = World.new()
+	if not check(budget.build(Vector2i(16,15),"house"),"budget house"): return
+	if not check(budget.stock.wood == 80 and budget.build_budget("wood") == 72,"construction commitments"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
