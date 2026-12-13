@@ -23,12 +23,31 @@ var economy: Label
 var minimap: TextureRect
 var minimap_marker: ColorRect
 var trade_note = ""
+var sprites = {}
+var terrain_sprites = {}
+var catalog: VBoxContainer
+var category: OptionButton
+var menu: PanelContainer
+var menu_layer: CanvasLayer
+var selected_buttons = {}
+var menu_open = true
+var resume_speed = 1
+const CATEGORIES = {
+	"Все здания": [],
+	"Инфраструктура":["road","bridge","house","warehouse","market"],
+	"Добыча":["woodcutter","quarry","claypit","fishery"],
+	"Продовольствие":["farm","mill","bakery","garden","pigsty","butcher"],
+	"Ремёсла":["sawmill","sheepfold","weaver","brickworks"]
+}
 
 func _ready():
 	pan = get_viewport_rect().size * 0.5
 	pan.y -= 32 * HALF_H
+	_load_art()
 	_make_ui()
+	_make_menu()
 	_refresh()
+	_show_menu()
 
 func _make_ui():
 	var layer = CanvasLayer.new()
@@ -47,6 +66,10 @@ func _make_ui():
 		button.text = "Пауза" if value == 0 else str(value) + "×"
 		button.pressed.connect(_set_speed.bind(value))
 		bar.add_child(button)
+	var menu_button = Button.new()
+	menu_button.text = "Меню"
+	menu_button.pressed.connect(_show_menu)
+	bar.add_child(menu_button)
 	var side = PanelContainer.new()
 	layer.add_child(side)
 	side.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
@@ -59,20 +82,20 @@ func _make_ui():
 	var heading = Label.new()
 	heading.text = "СТРОИТЕЛЬСТВО"
 	column.add_child(heading)
+	category = OptionButton.new()
+	for name in CATEGORIES:
+		category.add_item(name)
+	category.item_selected.connect(_populate_catalog)
+	column.add_child(category)
 	var scroll = ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0,240)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	column.add_child(scroll)
-	var catalog = VBoxContainer.new()
+	catalog = VBoxContainer.new()
 	catalog.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(catalog)
-	for kind in World.DEFINITIONS:
-		var d = World.DEFINITIONS[kind]
-		var button = Button.new()
-		button.text = "%s · %dд / %dк" % [d.name, d.wood, d.stone]
-		button.pressed.connect(_select.bind(kind))
-		catalog.add_child(button)
+	_populate_catalog(0)
 	hint = Label.new()
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(hint)
@@ -148,10 +171,13 @@ func _make_ui():
 	bottom.offset_top = -32
 	bottom.offset_left = 12
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom.text = "ЛКМ: строить   |   ПКМ: камера   |   Колесо: масштаб   |   WASD: камера"
+	bottom.text = "ЛКМ: строить   |   ПКМ: камера   |   Колесо: масштаб   |   WASD: камера   |   Esc: меню"
+	_apply_theme(layer,_medieval_theme())
 
 func _select(kind):
 	selected = kind
+	for key in selected_buttons:
+		selected_buttons[key].set_pressed_no_signal(key == selected)
 	_refresh()
 
 func _set_speed(value):
@@ -229,6 +255,14 @@ func unproject(p: Vector2) -> Vector2i:
 	return Vector2i(roundi((v.x/HALF_W+v.y/HALF_H)*0.5),roundi((v.y/HALF_H-v.x/HALF_W)*0.5))
 
 func _unhandled_input(event):
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if menu_open:
+			_hide_menu()
+		else:
+			_show_menu()
+		return
+	if menu_open:
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			dragging = event.pressed
@@ -251,6 +285,8 @@ func _unhandled_input(event):
 	queue_redraw()
 
 func _process(delta):
+	if menu_open:
+		return
 	if dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 		dragging = false
 	var direction = Vector2(float(Input.is_physical_key_pressed(KEY_A))-float(Input.is_physical_key_pressed(KEY_D)),float(Input.is_physical_key_pressed(KEY_W))-float(Input.is_physical_key_pressed(KEY_S)))
@@ -295,8 +331,15 @@ func _draw():
 			elif kind == "rock":
 				color = Color("#8a8b7b")
 			_diamond(c,color)
+			if kind == "grass":
+				var shift = Vector2((x*17+y*11)%23-11,(x*7+y*13)%11-5)*zoom_level
+				draw_line(c+shift,c+shift+Vector2(-1,-3)*zoom_level,color.darkened(0.18),zoom_level)
+				draw_line(c+shift+Vector2(2,0)*zoom_level,c+shift+Vector2(3,-3)*zoom_level,color.lightened(0.13),zoom_level)
+			elif kind == "water":
+				var shift = Vector2(sin(float(x+y)+elapsed)*10,0)*zoom_level
+				draw_line(c+shift+Vector2(-9,0)*zoom_level,c+shift+Vector2(9,0)*zoom_level,Color("#8ab3b5"),zoom_level)
 			if world.buildings.get(p,"") in ["road","bridge"]:
-				_diamond(c,Color("#b9a17c"))
+				_draw_road(c,p)
 			if p == hover:
 				_diamond(c,Color("#a8cc75") if world.can_build(p,selected) else Color("#bc7771"))
 	for depth in range(World.SIZE*2-1):
@@ -308,11 +351,8 @@ func _draw():
 			var c = project(Vector2(p))
 			if not get_viewport_rect().grow(100*zoom_level).has_point(c):
 				continue
-			if world.terrain[p] == "forest":
-				draw_line(c,c+Vector2(0,-15)*zoom_level,Color("#59452e"),4*zoom_level)
-				_shape(c,[Vector2(-12,-10),Vector2(0,-38),Vector2(12,-10)],Color("#2f5234"))
-			elif world.terrain[p] == "rock":
-				_shape(c,[Vector2(-15,0),Vector2(-7,-17),Vector2(8,-20),Vector2(16,0)],Color("#b0aea0"))
+			if terrain_sprites.has(world.terrain[p]):
+				_draw_sprite(terrain_sprites[world.terrain[p]],c)
 			var kind = world.buildings.get(p,"")
 			if world.sites.has(p):
 				_diamond(c,Color("#a58a61"))
@@ -322,49 +362,190 @@ func _draw():
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(30,4)*zoom_level),Color("#503e2b"))
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(10*world.sites[p].progress,4)*zoom_level),Color("#b1c774"))
 			elif kind != "" and kind not in ["road","bridge"]:
-				_draw_building(c,kind)
+				_draw_building(c,kind,world.workers.has(p))
 
 	# Carriers interpolate between the last two simulation cells.
 	for carrier in world.carriers:
 		var position_on_map = Vector2(carrier.prev).lerp(Vector2(carrier.pos),clampf(elapsed/2.0,0.0,1.0))
 		var c = project(position_on_map)
 		draw_circle(c,4*zoom_level,Color("#4c4734"))
-		draw_line(c+Vector2(0,-2)*zoom_level,c+Vector2(0,-12)*zoom_level,Color("#466786"),5*zoom_level)
+		var stride = sin(elapsed*TAU*2.0)*3.0 if carrier.pos != carrier.prev else 0.0
+		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
+		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(-stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
+		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(0,-12)*zoom_level,Color("#466786"),5*zoom_level)
 		draw_circle(c+Vector2(0,-15)*zoom_level,3.5*zoom_level,Color("#e4c29a"))
 		if not carrier.job.is_empty() and carrier.job.loaded:
 			draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
 
-func _draw_building(c: Vector2, kind: String):
-	if kind in ["farm","garden"]:
-		_diamond(c,Color("#bda74b") if kind == "farm" else Color("#729744"))
+func _load_art():
+	for kind in World.DEFINITIONS:
+		if kind not in ["road","bridge"]:
+			sprites[kind] = load("res://assets/buildings/"+kind+".svg")
+	sprites["hall"] = load("res://assets/buildings/hall.svg")
+	terrain_sprites["forest"] = load("res://assets/terrain/tree.svg")
+	terrain_sprites["rock"] = load("res://assets/terrain/rock.svg")
+
+func _draw_sprite(texture: Texture2D, c: Vector2):
+	if texture != null:
+		draw_texture_rect(texture,Rect2(c+Vector2(-32,-50)*zoom_level,Vector2(64,64)*zoom_level),false)
+
+func _draw_road(c: Vector2,p: Vector2i):
+	var bridge = world.buildings[p] == "bridge"
+	var color = Color("#a5885c") if bridge else Color("#b6a17a")
+	draw_circle(c,8*zoom_level,color)
+	for d in World.DIRS:
+		if world.buildings.has(p+d):
+			var endpoint = project(Vector2(p+d))
+			draw_line(c,c.lerp(endpoint,0.5),Color("#8e7958"),12*zoom_level)
+			draw_line(c,c.lerp(endpoint,0.5),color,8*zoom_level)
+	if bridge:
 		for i in range(-2,3):
-			draw_line(c+Vector2(i*7-12,-6)*zoom_level,c+Vector2(i*7+12,6)*zoom_level,Color("#e4c66b"),2*zoom_level)
-		return
-	var height = 28.0 if kind == "hall" else 18.0
-	var left = Vector2(-21,-7)
-	var front = Vector2(0,5)
-	var right = Vector2(21,-7)
-	var up = Vector2(0,-height)
-	_shape(c,[left,front,front+up,left+up],Color("#a89069"))
-	_shape(c,[front,right,right+up,front+up],Color("#d4bf96"))
-	var roof = Color("#8e4d32")
-	if kind == "quarry":
-		roof = Color("#777d7a")
-	elif kind == "woodcutter":
-		roof = Color("#a17b3d")
-	elif kind == "market":
-		roof = Color("#a76639")
-	elif kind in ["warehouse","fishery"]:
-		roof = Color("#536c82")
-	elif kind in ["pigsty","sheepfold"]:
-		roof = Color("#a89463")
-	elif kind in ["brickworks","claypit"]:
-		roof = Color("#a34d3e")
-	elif kind in ["sawmill","weaver","butcher"]:
-		roof = Color("#775547")
-	_shape(c,[left+up,Vector2(0,-19)+up,right+up,front+up],roof)
-	_shape(c,[front+up,Vector2(0,-19)+up,right+up],roof.lightened(0.20))
+			draw_line(c+Vector2(i*5,-3)*zoom_level,c+Vector2(i*5+5,3)*zoom_level,Color("#d0b183"),2*zoom_level)
+
+func _draw_building(c: Vector2, kind: String, active: bool):
+	if sprites.has(kind):
+		_draw_sprite(sprites[kind],c)
+	var time = (float(world.ticks)*2.0+elapsed)
 	if kind == "mill":
-		var hub = c+Vector2(0,-height-8)*zoom_level
-		draw_line(hub+Vector2(-13,-13)*zoom_level,hub+Vector2(13,13)*zoom_level,Color("#dfc59a"),4*zoom_level)
-		draw_line(hub+Vector2(-13,13)*zoom_level,hub+Vector2(13,-13)*zoom_level,Color("#dfc59a"),4*zoom_level)
+		var hub = c+Vector2(0,-22)*zoom_level
+		var angle = time*0.7 if active else 0.6
+		for i in range(4):
+			var v = Vector2.from_angle(angle+i*PI/2.0)
+			var tip = hub+v*15*zoom_level
+			draw_line(hub,tip,Color("#70573b"),2*zoom_level)
+			draw_line(hub+v*6*zoom_level,tip,Color("#e2cca1"),4*zoom_level)
+		draw_circle(hub,2*zoom_level,Color("#59442e"))
+	elif active and kind in ["bakery","brickworks"]:
+		for i in range(3):
+			var phase = fposmod(time*0.35+float(i)/3.0,1.0)
+			var smoke = c+Vector2(12+phase*10,-28-phase*20)*zoom_level
+			draw_circle(smoke,(2+phase*4)*zoom_level,Color(0.78,0.78,0.70,(1.0-phase)*0.45))
+
+func _populate_catalog(index: int):
+	for child in catalog.get_children():
+		catalog.remove_child(child)
+		child.queue_free()
+	selected_buttons.clear()
+	var name = category.get_item_text(index)
+	var kinds: Array = World.DEFINITIONS.keys() if index == 0 else CATEGORIES[name]
+	for kind in kinds:
+		var d = World.DEFINITIONS[kind]
+		var button = Button.new()
+		button.text = "%s · %dд / %dк" % [d.name,d.wood,d.stone]
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.toggle_mode = true
+		button.set_pressed_no_signal(kind == selected)
+		if sprites.has(kind):
+			button.icon = sprites[kind]
+			button.expand_icon = true
+		button.custom_minimum_size.y = 42
+		button.pressed.connect(_select.bind(kind))
+		catalog.add_child(button)
+		selected_buttons[kind] = button
+
+func _style(bg: String, border: String) -> StyleBoxFlat:
+	var s = StyleBoxFlat.new()
+	s.bg_color = Color(bg)
+	s.border_color = Color(border)
+	s.set_border_width_all(1)
+	s.set_corner_radius_all(3)
+	s.content_margin_left = 9
+	s.content_margin_right = 9
+	s.content_margin_top = 6
+	s.content_margin_bottom = 6
+	return s
+
+func _medieval_theme() -> Theme:
+	var t = Theme.new()
+	t.default_font_size = 15
+	t.set_stylebox("panel","PanelContainer",_style("#362e25","#b09865"))
+	for type in ["Button","OptionButton"]:
+		t.set_stylebox("normal",type,_style("#594735","#8d744c"))
+		t.set_stylebox("hover",type,_style("#786044","#d4b77a"))
+		t.set_stylebox("pressed",type,_style("#80633b","#e2c481"))
+		t.set_color("font_color",type,Color("#f0dfb8"))
+		t.set_color("font_hover_color",type,Color("#fff1cc"))
+	t.set_color("font_color","Label",Color("#e8d5a9"))
+	t.set_constant("icon_max_width","Button",38)
+	t.set_constant("separation","VBoxContainer",5)
+	return t
+
+func _apply_theme(node: Node,t: Theme):
+	if node is Control:
+		node.theme = t
+		return
+	for child in node.get_children():
+		_apply_theme(child,t)
+
+func _make_menu():
+	menu_layer = CanvasLayer.new()
+	menu_layer.layer = 10
+	add_child(menu_layer)
+	var background = ColorRect.new()
+	menu_layer.add_child(background)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.color = Color(0.09,0.10,0.07,0.82)
+	var center = CenterContainer.new()
+	background.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	menu = PanelContainer.new()
+	menu.custom_minimum_size.x = 390
+	center.add_child(menu)
+	var column = VBoxContainer.new()
+	menu.add_child(column)
+	var title = Label.new()
+	title.text = "ЗЕМЛИ И КОРОНЫ"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size",32)
+	column.add_child(title)
+	var subtitle = Label.new()
+	subtitle.text = "Рассвет поселения · мирная кампания"
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(subtitle)
+	var crest = TextureRect.new()
+	crest.texture = sprites["hall"]
+	crest.custom_minimum_size = Vector2(0,140)
+	crest.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	crest.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	column.add_child(crest)
+	for option in ["Продолжить игру","Новая партия","Загрузить сохранение","Выйти"]:
+		var button = Button.new()
+		button.text = option
+		button.custom_minimum_size.y = 44
+		button.pressed.connect(_menu_action.bind(option))
+		column.add_child(button)
+	_apply_theme(menu_layer,_medieval_theme())
+
+func _show_menu():
+	if not menu_open or speed > 0:
+		resume_speed = speed
+	speed = 0
+	menu_open = true
+	menu_layer.visible = true
+	queue_redraw()
+
+func _hide_menu():
+	menu_open = false
+	menu_layer.visible = false
+	speed = resume_speed
+	queue_redraw()
+
+func _menu_action(option: String):
+	match option:
+		"Продолжить игру":
+			_hide_menu()
+		"Новая партия":
+			world = World.new()
+			inspected = Vector2i(-1,-1)
+			elapsed = 0.0
+			zoom_level = 1.0
+			pan = get_viewport_rect().size*0.5-Vector2(0,32*HALF_H)
+			resume_speed = 1
+			status.text = ""
+			_hide_menu()
+			_refresh()
+		"Загрузить сохранение":
+			_hide_menu()
+			_load()
+		"Выйти":
+			get_tree().quit()
