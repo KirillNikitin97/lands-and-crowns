@@ -54,3 +54,28 @@ jobs:
           name: LandsAndCrowns-Windows-x64
           path: build/LandsAndCrowns.exe
           if-no-files-found: error
+
+  windows-runtime:
+    needs: windows-export
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LandsAndCrowns-Windows-x64
+          path: build
+      - name: Run exported executable
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "build/LandsAndCrowns.exe").Path
+          $log = Join-Path $env:RUNNER_TEMP "lands-windows.log"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--headless","--quit-after","120","--log-file",('"' + $log + '"')) -PassThru
+          if (-not $p.WaitForExit(60000)) {
+            Stop-Process -Id $p.Id -Force
+            throw "Windows runtime timed out"
+          }
+          if ($p.ExitCode -ne 0) { throw "Windows executable exit code $($p.ExitCode)" }
+          if (-not (Test-Path $log)) { throw "Godot runtime log not generated" }
+          Get-Content $log
+          if (Select-String -Path $log -Pattern "SCRIPT ERROR|Parse Error|ERROR:") { throw "Windows runtime reported an error" }
+          Get-FileHash $exe -Algorithm SHA256

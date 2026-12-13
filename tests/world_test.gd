@@ -181,6 +181,9 @@ func _initialize():
 	if not check(recovered.load_with_recovery(recovery_path) == 2 and recovered.snapshot() == original,"corrupted primary fallback"): return
 	for suffix in ["",".bak",".tmp",".bak.tmp"]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(recovery_path+suffix))
+	if not check(w.storage_priority("cloth",0,200,12) < w.storage_priority("stone",1000,200,12),"rare goods outrank stone surplus"): return
+	if not check(w.storage_priority("bricks",0,200,12) < w.storage_priority("apples",200,200,12),"rare goods outrank food surplus"): return
+	if not check(w.storage_priority("apples",0,0,12) < w.storage_priority("bricks",0,0,12),"urgent food outranks industry"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return

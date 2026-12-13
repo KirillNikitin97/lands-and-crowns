@@ -296,11 +296,16 @@ func _produce(p: Vector2i, good: String, amount: int, input: String = ""):
 	produced[good] = produced.get(good,0)+amount
 
 func _assign(carrier: Dictionary):
-	var projected_food = food_stock()
+	var projected = {}
+	for good in GOODS:
+		projected[good] = 0
 	for p in inventory:
 		if is_storage(p):
-			for good in FOODS:
-				projected_food += reserved(p,good,true)
+			for good in GOODS:
+				projected[good] += maxi(0,inventory[p].get(good,0)-reserved(p,good,false))+reserved(p,good,true)
+	var projected_food = 0
+	for good in FOODS:
+		projected_food += projected[good]
 	var food_target = int(ceil(population/4.0))*4
 	var best: Dictionary = {}
 	var best_score = 1000000
@@ -334,17 +339,18 @@ func _assign(carrier: Dictionary):
 				elif INPUTS.get(target_kind,"") == good:
 					demand = 6-inventory[target].get(good,0)-reserved(target,good,true)
 					priority = -65 if inventory[target].get(good,0) < 2 else -25
+					var output: String = OUTPUTS[target_kind]
+					# Do not spend the entire logistics capacity refilling an already blocked factory.
+					if inventory[target].get(output,0) >= CAPACITY-RECIPES[target_kind]+1:
+						priority += 60
+					elif output in ["cloth","bricks","clothes","pots"] and projected[output] < 24:
+						priority -= 30
 				elif not is_storage(source) and is_storage(target):
 					demand = (100000 if target_kind == "hall" else 60)-inventory[target].get(good,0)-reserved(target,good,true)
-					if good in FOODS:
-						priority = -95 if projected_food < food_target else 5
-						# Prefer a full or blocked production buffer over repeated tiny shipments.
-						if available >= CAPACITY-3:
-							priority -= 18
-					else:
-						priority = -25 if good in ["wood","stone"] else 10
-						if available >= CAPACITY-3:
-							priority -= 18
+					priority = storage_priority(good,projected[good],projected_food,food_target)
+					# A full buffer matters, but cannot outweigh an urgent shortage.
+					if available >= CAPACITY-3:
+						priority -= 12
 				if demand <= 0:
 					continue
 				var second = route(source,target)
@@ -972,3 +978,18 @@ func build_budget(good: String) -> int:
 	for p in sites:
 		committed += maxi(0,sites[p].get(good,0)-inventory[p].get(good,0)-reserved(p,good,true))
 	return maxi(0,stock.get(good,0)-committed)
+
+# Stock-aware delivery priority: low score is urgent. Surplus is still
+# collected whenever higher-priority deliveries have been satisfied.
+func storage_priority(good: String,amount: int,total_food: int,food_target: int) -> int:
+	if good in FOODS:
+		if total_food < food_target:
+			return -95
+		if good == "bread" and amount < 18:
+			return -25
+		return 5 if total_food < food_target*3 else 65
+	if good in ["wood","stone"]:
+		return -25 if amount < 40 else (10 if amount < 80 else 75)
+	if good in ["cloth","bricks","clothes","pots"]:
+		return -55 if amount < 24 else 65
+	return 10 if amount < 24 else 70
