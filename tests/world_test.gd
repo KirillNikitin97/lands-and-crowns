@@ -43,6 +43,29 @@ func _initialize():
 	if not check(fixture.inventory[cell].wood == 3 and fixture.inventory[cell].logs == 2, "sawmill recipe"): return
 	for kind in World.RECIPES:
 		if not check(World.DEFINITIONS.has(kind) and World.GOODS.has(World.OUTPUTS[kind]), "recipe catalog"): return
+	var trading = World.new()
+	var market = Vector2i(16,16)
+	if not check(trading.build(Vector2i(15,16),"road"), "trade road"): return
+	if not check(trading.build(market,"market"), "market site"): return
+	for i in range(80):
+		trading.step()
+	if not check(trading.market_ready(market), "market built"): return
+	var old_gold = trading.gold
+	if not check(trading.trade(market,"wood",false), "sell order"): return
+	if not check(trading.gold == old_gold, "no early payment"): return
+	for i in range(40):
+		trading.step()
+	if not check(trading.exports == 6 and trading.gold == old_gold+trading.trade_price("wood",false), "export physically delivered"): return
+	if not check(trading.trade(market,"cloth",true), "buy cloth"): return
+	for i in range(40):
+		trading.step()
+	if not check(trading.imports == 6 and trading.stock.cloth == 6, "import delivered"): return
+	if not check(trading.request_carrier() and trading.carriers.size() == 4, "carrier recruitment"): return
+	var bridge_cell = Vector2i(25,0)
+	if not check(trading.build(bridge_cell,"bridge"), "bridge on water"): return
+	if not check(not trading.build(Vector2i(17,15),"bridge"), "bridge not on grass"): return
+	var trade_clone = World.new()
+	if not check(trade_clone.restore(trading.snapshot()) and trade_clone.snapshot() == trading.snapshot(), "trade save"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return

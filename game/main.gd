@@ -16,6 +16,13 @@ var stats: Label
 var hint: Label
 var status: Label
 var campaign: Label
+var trade_panel: VBoxContainer
+var trade_good: OptionButton
+var trade_price_label: Label
+var economy: Label
+var minimap: TextureRect
+var minimap_marker: ColorRect
+var trade_note = ""
 
 func _ready():
 	pan = get_viewport_rect().size * 0.5
@@ -72,6 +79,26 @@ func _make_ui():
 	status = Label.new()
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(status)
+	trade_panel = VBoxContainer.new()
+	column.add_child(trade_panel)
+	trade_good = OptionButton.new()
+	for good in World.GOODS:
+		trade_good.add_item(World.LABELS[good])
+	trade_good.item_selected.connect(func(_index): _refresh())
+	trade_panel.add_child(trade_good)
+	trade_price_label = Label.new()
+	trade_panel.add_child(trade_price_label)
+	var trades = HBoxContainer.new()
+	trade_panel.add_child(trades)
+	for buying in [true,false]:
+		var button = Button.new()
+		button.text = "Купить 6" if buying else "Продать 6"
+		button.pressed.connect(_trade.bind(buying))
+		trades.add_child(button)
+	var recruit = Button.new()
+	recruit.text = "+ Носильщик"
+	recruit.pressed.connect(_recruit)
+	column.add_child(recruit)
 	var actions = HBoxContainer.new()
 	column.add_child(actions)
 	var save_button = Button.new()
@@ -92,6 +119,29 @@ func _make_ui():
 	campaign = Label.new()
 	campaign.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mission.add_child(campaign)
+	var overview = PanelContainer.new()
+	layer.add_child(overview)
+	overview.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	overview.offset_left = 12
+	overview.offset_top = -294
+	overview.offset_right = 236
+	overview.offset_bottom = -42
+	var overview_box = VBoxContainer.new()
+	overview.add_child(overview_box)
+	economy = Label.new()
+	economy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	overview_box.add_child(economy)
+	minimap = TextureRect.new()
+	minimap.custom_minimum_size = Vector2(192,144)
+	minimap.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	minimap.stretch_mode = TextureRect.STRETCH_SCALE
+	minimap.gui_input.connect(_minimap_input)
+	overview_box.add_child(minimap)
+	minimap_marker = ColorRect.new()
+	minimap_marker.color = Color("#fff1ac")
+	minimap_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	minimap_marker.size = Vector2(6,6)
+	minimap.add_child(minimap_marker)
 	var bottom = Label.new()
 	layer.add_child(bottom)
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
@@ -113,8 +163,48 @@ func _refresh():
 	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d  ·  Пища %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread,world.food_stock()]
 	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
 	campaign.text = world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
+	trade_panel.visible = world.market_ready(inspected)
+	if trade_panel.visible:
+		var good: String = World.GOODS[trade_good.selected]
+		trade_price_label.text = "Покупка %d / продажа %d" % [world.trade_price(good,true),world.trade_price(good,false)]
+	economy.text = "Золото: %d · экспорт: %d\nИмпорт: %d · здания: %d\nНосильщики: %d/%d" % [world.gold,world.exports,world.imports,world.inventory.size(),world.carriers.size(),world.population]
 	if world.buildings.has(inspected):
 		status.text = world.building_status(inspected)
+		if trade_panel.visible and trade_note != "":
+			status.text += "\n" + trade_note
+	_update_minimap()
+
+func _trade(buying: bool):
+	var good: String = World.GOODS[trade_good.selected]
+	trade_note = "Заказ принят." if world.trade(inspected,good,buying) else "Недостаточно товара, золота или рынок занят."
+	_refresh()
+
+func _recruit():
+	inspected = Vector2i(-1,-1)
+	status.text = "Носильщик назначен." if world.request_carrier() else "Нет свободных жителей."
+	_refresh()
+
+func _update_minimap():
+	var image = Image.create(World.SIZE,World.SIZE,false,Image.FORMAT_RGB8)
+	var colors = {"grass":Color("#778b4d"),"forest":Color("#344f32"),"rock":Color("#97978a"),"water":Color("#51889f")}
+	for p in world.terrain:
+		image.set_pixel(p.x,p.y,colors[world.terrain[p]])
+	for p in world.buildings:
+		image.set_pixel(p.x,p.y,Color("#d8bb82") if world.buildings[p] in ["road","bridge"] else Color("#bc704c"))
+	minimap.texture = ImageTexture.create_from_image(image)
+	_update_marker()
+
+func _update_marker():
+	var cell = unproject(get_viewport_rect().size*0.5)
+	var ratio = Vector2(cell)/float(World.SIZE)
+	minimap_marker.position = (ratio*minimap.size).clamp(Vector2.ZERO,minimap.size-Vector2(6,6))
+
+func _minimap_input(event):
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		var cell = event.position/minimap.size*World.SIZE
+		pan += get_viewport_rect().size*0.5-project(cell)
+		_update_marker()
+		queue_redraw()
 
 func _save():
 	inspected = Vector2i(-1,-1)
@@ -149,6 +239,7 @@ func _unhandled_input(event):
 		elif event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			var p = unproject(event.position)
 			inspected = p
+			trade_note = ""
 			if not world.buildings.has(p):
 				status.text = "Размещено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
 			_refresh()
@@ -156,6 +247,7 @@ func _unhandled_input(event):
 		if dragging:
 			pan += event.relative
 		hover = unproject(event.position)
+	_update_marker()
 	queue_redraw()
 
 func _process(delta):
@@ -165,6 +257,7 @@ func _process(delta):
 	if direction != Vector2.ZERO:
 		pan += direction.normalized() * delta * 500.0
 		hover = unproject(get_viewport().get_mouse_position())
+		_update_marker()
 		queue_redraw()
 	elapsed += delta * speed
 	while elapsed >= 2.0:
@@ -191,6 +284,8 @@ func _draw():
 		for x in range(World.SIZE):
 			var p = Vector2i(x,y)
 			var c = project(Vector2(p))
+			if not get_viewport_rect().grow(100*zoom_level).has_point(c):
+				continue
 			var kind = world.terrain[p]
 			var color = Color("#75894a").lightened(float((x*13+y*7)%5)*0.017)
 			if kind == "water":
@@ -200,7 +295,7 @@ func _draw():
 			elif kind == "rock":
 				color = Color("#8a8b7b")
 			_diamond(c,color)
-			if world.buildings.get(p,"") == "road":
+			if world.buildings.get(p,"") in ["road","bridge"]:
 				_diamond(c,Color("#b9a17c"))
 			if p == hover:
 				_diamond(c,Color("#a8cc75") if world.can_build(p,selected) else Color("#bc7771"))
@@ -211,6 +306,8 @@ func _draw():
 				continue
 			var p = Vector2i(x,y)
 			var c = project(Vector2(p))
+			if not get_viewport_rect().grow(100*zoom_level).has_point(c):
+				continue
 			if world.terrain[p] == "forest":
 				draw_line(c,c+Vector2(0,-15)*zoom_level,Color("#59452e"),4*zoom_level)
 				_shape(c,[Vector2(-12,-10),Vector2(0,-38),Vector2(12,-10)],Color("#2f5234"))
@@ -224,7 +321,7 @@ func _draw():
 				draw_line(c+Vector2(-13,-20)*zoom_level,c+Vector2(12,-20)*zoom_level,Color("#b69b6b"),3*zoom_level)
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(30,4)*zoom_level),Color("#503e2b"))
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(10*world.sites[p].progress,4)*zoom_level),Color("#b1c774"))
-			elif kind != "" and kind != "road":
+			elif kind != "" and kind not in ["road","bridge"]:
 				_draw_building(c,kind)
 
 	# Carriers interpolate between the last two simulation cells.
@@ -255,6 +352,8 @@ func _draw_building(c: Vector2, kind: String):
 		roof = Color("#777d7a")
 	elif kind == "woodcutter":
 		roof = Color("#a17b3d")
+	elif kind == "market":
+		roof = Color("#a76639")
 	elif kind in ["warehouse","fishery"]:
 		roof = Color("#536c82")
 	elif kind in ["pigsty","sheepfold"]:

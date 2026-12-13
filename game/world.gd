@@ -1,6 +1,8 @@
 extends RefCounted
 
-const SIZE = 32
+const SIZE = 64
+const TRADE_PRICES = {"bread":3,"fish":3,"vegetables":2,"meat":4,"flour":2,"grain":1,"wood":3,"stone":3,"logs":1,"pigs":3,"wool":2,"cloth":5,"clay":1,"bricks":4}
+const LOT = 6
 const HALL = Vector2i(15,15)
 const DIRS = [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
 const GOODS = ["bread","fish","vegetables","meat","flour","grain","wood","stone","logs","pigs","wool","cloth","clay","bricks"]
@@ -24,7 +26,9 @@ const DEFINITIONS = {
 	"sheepfold": {"name": "Овчарня", "wood": 7, "stone": 2},
 	"weaver": {"name": "Ткацкая", "wood": 7, "stone": 4},
 	"claypit": {"name": "Глиняный карьер", "wood": 5, "stone": 1},
-	"brickworks": {"name": "Кирпичный цех", "wood": 8, "stone": 4}
+	"brickworks": {"name": "Кирпичный цех", "wood": 8, "stone": 4},
+	"market": {"name": "Рынок", "wood": 8, "stone": 4},
+	"bridge": {"name": "Мост", "wood": 3, "stone": 1}
 }
 const OUTPUTS = {"farm":"grain","mill":"flour","bakery":"bread","woodcutter":"logs","quarry":"stone","sawmill":"wood","fishery":"fish","garden":"vegetables","pigsty":"pigs","butcher":"meat","sheepfold":"wool","weaver":"cloth","claypit":"clay","brickworks":"bricks"}
 const INPUTS = {"mill":"grain","bakery":"flour","sawmill":"logs","pigsty":"grain","butcher":"pigs","sheepfold":"grain","weaver":"wool","brickworks":"clay"}
@@ -42,6 +46,12 @@ var carriers: Array[Dictionary] = []
 var sites = {}
 var residents: Array[Dictionary] = []
 var workers = {}
+var gold = 60
+var exports = 0
+var imports = 0
+var orders = {}
+var route_cache = {}
+var desired_carriers = 3
 var delivered = {"wood":0,"stone":0,"grain":0,"flour":0,"bread":0}
 var hungry_days = 0
 var campaign_stage = 0
@@ -58,8 +68,8 @@ var ticks = 0
 func _init():
 	var rng = RandomNumberGenerator.new()
 	rng.seed = 74531
-	for y in range(SIZE):
-		for x in range(SIZE):
+	for y in range(32):
+		for x in range(32):
 			var p = Vector2i(x, y)
 			var river_x = 25 + int(round(sin(y * 0.3) * 2))
 			var kind = "grass"
@@ -68,6 +78,21 @@ func _init():
 			elif x < 8 and rng.randf() < 0.55:
 				kind = "forest"
 			elif y < 5 and x > 12 and x < 23 and rng.randf() < 0.55:
+				kind = "rock"
+			terrain[p] = kind
+	# Keep the original 32x32 terrain intact for older save files.
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var p = Vector2i(x,y)
+			if terrain.has(p):
+				continue
+			var river_x = 25 + int(round(sin(y*0.3)*2))
+			var kind = "grass"
+			if abs(x-river_x) <= 1:
+				kind = "water"
+			elif (x < 8 or x > 53 or y > 48) and rng.randf() < 0.55:
+				kind = "forest"
+			elif (y < 7 or y > 52) and rng.randf() < 0.35:
 				kind = "rock"
 			terrain[p] = kind
 	for good in GOODS:
@@ -104,7 +129,7 @@ func _spend(good: String, amount: int):
 			break
 
 func can_build(p: Vector2i, kind: String) -> bool:
-	if not DEFINITIONS.has(kind) or terrain.get(p, "") != "grass" or buildings.has(p):
+	if not DEFINITIONS.has(kind) or terrain.get(p, "") != ("water" if kind == "bridge" else "grass") or buildings.has(p):
 		return false
 	var d = DEFINITIONS[kind]
 	return stock.wood >= d.wood and stock.stone >= d.stone
@@ -114,7 +139,8 @@ func build(p: Vector2i, kind: String) -> bool:
 		return false
 	var d = DEFINITIONS[kind]
 	buildings[p] = kind
-	if kind == "road":
+	route_cache.clear()
+	if kind in ["road","bridge"]:
 		_spend("wood",d.wood)
 		_spend("stone",d.stone)
 	else:
@@ -133,6 +159,14 @@ func nearby(p: Vector2i, kind: String) -> bool:
 # Shortest route on an unweighted four-neighbour road graph.
 # A building is an endpoint, never a shortcut through another building.
 func route(start: Vector2i, finish: Vector2i) -> Array:
+	var key = Vector4i(start.x,start.y,finish.x,finish.y)
+	if not route_cache.has(key):
+		if route_cache.size() >= 8192:
+			route_cache.clear()
+		route_cache[key] = _find_route(start,finish)
+	return route_cache[key]
+
+func _find_route(start: Vector2i, finish: Vector2i) -> Array:
 	if start == finish:
 		return [start]
 	if not buildings.has(start) or not buildings.has(finish):
@@ -149,7 +183,7 @@ func route(start: Vector2i, finish: Vector2i) -> Array:
 				continue
 			if n == finish:
 				# Distinct buildings must have a road between them.
-				if p == start and buildings.get(start) != "road" and buildings.get(finish) != "road":
+				if p == start and buildings.get(start) not in ["road","bridge"] and buildings.get(finish) not in ["road","bridge"]:
 					continue
 				parent[n] = p
 				var result = [n]
@@ -157,7 +191,7 @@ func route(start: Vector2i, finish: Vector2i) -> Array:
 					n = parent[n]
 					result.push_front(n)
 				return result
-			if buildings.get(n,"") == "road":
+			if buildings.get(n,"") in ["road","bridge"]:
 				parent[n] = p
 				queue.append(n)
 	return []
@@ -195,7 +229,7 @@ func _assign(carrier: Dictionary):
 		if first.is_empty():
 			continue
 		for good in GOODS:
-			if not is_storage(source) and OUTPUTS.get(source_kind,"") != good:
+			if not is_storage(source) and OUTPUTS.get(source_kind,"") != good and not (source_kind == "market" and not orders.has(source)):
 				continue
 			var available = inventory[source].get(good,0)-reserved(source,good,false)
 			if available <= 0:
@@ -209,6 +243,11 @@ func _assign(carrier: Dictionary):
 				if sites.has(target):
 					demand = sites[target].get(good,0)-inventory[target].get(good,0)-reserved(target,good,true)
 					priority = -200
+				elif target_kind == "market" and orders.has(target) and is_storage(source):
+					var order: Dictionary = orders[target]
+					if order.good == good:
+						demand = LOT-inventory[target].get(good,0)-reserved(target,good,true)
+						priority = 15
 				elif INPUTS.get(target_kind,"") == good:
 					demand = 6-inventory[target].get(good,0)-reserved(target,good,true)
 				elif not is_storage(source) and is_storage(target):
@@ -242,6 +281,7 @@ func _arrive(carrier: Dictionary):
 		if is_storage(j.target) and OUTPUTS.get(buildings[j.source],"") == j.good:
 			delivered[j.good] += j.amount
 		carrier.job = {}
+		_finish_trade(j.target)
 
 func step():
 	ticks += 1
@@ -287,6 +327,7 @@ func step():
 		if fed and day % 3 == 0 and population < housing_capacity() and food_stock() >= need:
 			population += 1
 			residents.append({"id":population,"role":"idle","workplace":HALL})
+	_recruit_carrier()
 	_assign_workers()
 	_update_campaign()
 
@@ -294,8 +335,8 @@ func building_status(p: Vector2i) -> String:
 	var kind: String = buildings.get(p,"")
 	if kind == "":
 		return ""
-	if kind == "road":
-		return "Дорога"
+	if kind in ["road","bridge"]:
+		return DEFINITIONS[kind].name
 	var name = "Ратуша" if kind == "hall" else DEFINITIONS[kind].name
 	var lines = [name]
 	if sites.has(p):
@@ -304,6 +345,12 @@ func building_status(p: Vector2i) -> String:
 		lines.append("Дерево %d/%d · камень %d/%d" % [inventory[p].get("wood",0),site.wood,inventory[p].get("stone",0),site.stone])
 	elif OUTPUTS.has(kind):
 		lines.append("Работник назначен" if workers.has(p) else "Нет работника")
+	elif kind == "market":
+		if orders.has(p):
+			var order: Dictionary = orders[p]
+			lines.append("Продажа: %s %d/%d" % [LABELS[order.good],inventory[p].get(order.good,0),LOT])
+		else:
+			lines.append("Торговля доступна при наличии дороги")
 	if route(HALL,p).is_empty():
 		lines.append("Нет связи с ратушей по дорогам")
 	if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
@@ -408,10 +455,10 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":2,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":3,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") not in [1,2]:
+	if data.get("version") not in [1,2,3]:
 		return false
 	for field in ["buildings","inventory","sites","delivered"]:
 		if not data.get(field) is Dictionary:
@@ -422,10 +469,10 @@ func restore(data: Dictionary) -> bool:
 	for field in ["population","day","ticks","hungry_days","campaign_stage"]:
 		if not data.get(field) is int or data[field] < 0:
 			return false
-	if data.buildings.get(HALL) != "hall" or not data.inventory.has(HALL) or data.residents.size() != data.population or data.carriers.size() != 3 or data.campaign_stage > GOALS.size():
+	if data.buildings.get(HALL) != "hall" or not data.inventory.has(HALL) or data.residents.size() != data.population or data.carriers.size() < 3 or data.carriers.size() > data.population or data.campaign_stage > GOALS.size():
 		return false
 	for p in data.buildings:
-		if not p is Vector2i or terrain.get(p,"") != "grass" or (p != HALL and not DEFINITIONS.has(data.buildings[p])):
+		if not p is Vector2i or terrain.get(p,"") != ("water" if data.buildings[p] == "bridge" else "grass") or (p != HALL and not DEFINITIONS.has(data.buildings[p])):
 			return false
 	for p in data.inventory:
 		if not data.buildings.has(p) or not data.inventory[p] is Dictionary:
@@ -434,7 +481,7 @@ func restore(data: Dictionary) -> bool:
 			if good not in GOODS or not data.inventory[p][good] is int or data.inventory[p][good] < 0:
 				return false
 	for p in data.buildings:
-		if data.buildings[p] != "road" and not data.inventory.has(p):
+		if data.buildings[p] not in ["road","bridge"] and not data.inventory.has(p):
 			return false
 	for p in data.sites:
 		if not data.inventory.has(p) or p == HALL or not data.sites[p] is Dictionary:
@@ -460,6 +507,21 @@ func restore(data: Dictionary) -> bool:
 	for person in data.residents:
 		if not person is Dictionary or not person.get("id") is int or not person.get("role") is String or not data.buildings.has(person.get("workplace")):
 			return false
+	if data.get("version") == 3:
+		for field in ["gold","exports","imports","desired_carriers"]:
+			if not data.get(field) is int or data[field] < 0:
+				return false
+		if data.desired_carriers < data.carriers.size() or data.desired_carriers > data.population or not data.get("orders") is Dictionary:
+			return false
+		for p in data.orders:
+			if data.buildings.get(p) != "market" or data.sites.has(p) or not data.orders[p] is Dictionary or data.orders[p].get("good") not in GOODS:
+				return false
+	gold = data.get("gold",60)
+	exports = data.get("exports",0)
+	imports = data.get("imports",0)
+	desired_carriers = data.get("desired_carriers",3)
+	orders = data.get("orders",{}).duplicate(true)
+	route_cache.clear()
 	buildings = data.buildings.duplicate(true)
 	inventory = data.inventory.duplicate(true)
 	sites = data.sites.duplicate(true)
@@ -497,3 +559,62 @@ func load_game(path: String = "user://peaceful.save") -> bool:
 	var data = file.get_var(false)
 	file.close()
 	return data is Dictionary and restore(data)
+
+func market_ready(p: Vector2i) -> bool:
+	return buildings.get(p,"") == "market" and not sites.has(p) and not route(HALL,p).is_empty()
+
+func trade_price(good: String, buying: bool) -> int:
+	return LOT * (TRADE_PRICES.get(good,0) + (2 if buying else 0))
+
+func market_empty(p: Vector2i) -> bool:
+	if not inventory.has(p) or orders.has(p):
+		return false
+	for good in GOODS:
+		if inventory[p].get(good,0) > 0 or reserved(p,good,true) > 0:
+			return false
+	return true
+
+func trade(p: Vector2i, good: String, buying: bool) -> bool:
+	if good not in GOODS or not market_ready(p) or not market_empty(p):
+		return false
+	var price = trade_price(good,buying)
+	if buying:
+		if gold < price:
+			return false
+		gold -= price
+		imports += LOT
+		inventory[p][good] = LOT
+	else:
+		if stock[good] < LOT:
+			return false
+		orders[p] = {"good":good}
+	_refresh_stock()
+	return true
+
+func _finish_trade(p: Vector2i):
+	if not orders.has(p):
+		return
+	var good: String = orders[p].good
+	if inventory[p].get(good,0) < LOT:
+		return
+	inventory[p][good] -= LOT
+	gold += trade_price(good,false)
+	exports += LOT
+	orders.erase(p)
+
+func request_carrier() -> bool:
+	if desired_carriers >= population or idle_count() <= desired_carriers-carriers.size():
+		return false
+	desired_carriers += 1
+	_recruit_carrier()
+	return true
+
+func _recruit_carrier():
+	if carriers.size() >= desired_carriers:
+		return
+	for person in residents:
+		if person.role == "idle":
+			person.role = "carrier"
+			person.workplace = HALL
+			carriers.append({"id":person.id,"pos":HALL,"prev":HALL,"path":[],"job":{}})
+			return
