@@ -37,6 +37,11 @@ jobs:
           set -o pipefail
           godot --headless --path . --quit-after 10 2>&1 | tee /tmp/smoke.log
           if grep -E 'SCRIPT ERROR|Parse Error' /tmp/smoke.log; then exit 1; fi
+      - name: Visual integration test
+        run: |
+          set -o pipefail
+          godot --headless --path . --script res://tests/visual_test.gd 2>&1 | tee /tmp/visual.log
+          if grep -E 'SCRIPT ERROR|Parse Error|ERROR:' /tmp/visual.log; then exit 1; fi
       - name: Export Windows x64
         run: |
           mkdir -p build

@@ -464,10 +464,20 @@ func _draw():
 					color = color.lerp(Color("#ad9351"),0.24)
 			_diamond(c,color)
 			if kind == "grass":
+				if not world.buildings.has(p) and (x*37+y*71)%19 == 0:
+					var flower = c+Vector2(-12,3)*zoom_level
+					draw_circle(flower,1.5*zoom_level,Color("#d7c68c"))
+					draw_circle(flower+Vector2(3,1)*zoom_level,1.0*zoom_level,Color("#ead3a2"))
+				if not world.buildings.has(p) and (x*43+y*31)%43 == 0:
+					_draw_sprite(terrain_sprites["shrub"],c+Vector2(11,2)*zoom_level,Color.WHITE,0.55)
 				var shift = Vector2((x*17+y*11)%23-11,(x*7+y*13)%11-5)*zoom_level
 				draw_line(c+shift,c+shift+Vector2(-1,-3)*zoom_level,color.darkened(0.18),zoom_level)
 				draw_line(c+shift+Vector2(2,0)*zoom_level,c+shift+Vector2(3,-3)*zoom_level,color.lightened(0.13),zoom_level)
 			elif kind == "water":
+				for d in World.DIRS:
+					if world.terrain.get(p+d,"water") != "water":
+						var bank = c.lerp(project(Vector2(p+d)),0.34)
+						draw_circle(bank,3*zoom_level,Color("#6f9c99"))
 				var shift = Vector2(sin(float(x+y)+elapsed)*10,0)*zoom_level
 				draw_line(c+shift+Vector2(-9,0)*zoom_level,c+shift+Vector2(9,0)*zoom_level,Color("#8ab3b5"),zoom_level)
 			if world.buildings.get(p,"") in ["road","bridge"]:
@@ -484,7 +494,10 @@ func _draw():
 			if not get_viewport_rect().grow(100*zoom_level).has_point(c):
 				continue
 			if terrain_sprites.has(world.terrain[p]):
-				_draw_sprite(terrain_sprites[world.terrain[p]],c)
+				var tint = Color.WHITE
+				if world.terrain[p] == "forest":
+					tint = Color("#d6bb84") if world.mission_id >= 0 and world.season_index() == 2 else Color("#d1e2db") if world.mission_id >= 0 and world.season_index() == 3 else Color.WHITE
+				_draw_sprite(terrain_sprites[world.terrain[p]],c,tint,0.86+float((x*13+y*23)%5)*0.07)
 			var kind = world.buildings.get(p,"")
 			if world.sites.has(p):
 				_diamond(c,Color("#a58a61"))
@@ -508,21 +521,39 @@ func _draw():
 		if person.role == "idle" and trip.pos == World.HALL and trip.path.is_empty():
 			continue
 		var palette = Color("#a98a53") if person.role == "builder" else Color("#729068")
-		_draw_person(trip,palette,false,person.id,person.role == "builder")
+		_draw_person(trip,palette,false,person.id,person.role)
 	for carrier in world.carriers:
-		_draw_person(carrier,Color("#466786"),not carrier.job.is_empty() and carrier.job.loaded,carrier.id,false)
+		_draw_person(carrier,Color("#466786"),not carrier.job.is_empty() and carrier.job.loaded,carrier.id,"carrier")
 	_draw_build_preview()
 	_draw_atmosphere()
 
-func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: bool):
+func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,role: String):
 	var position_on_map = Vector2(unit.prev).lerp(Vector2(unit.pos),clampf(elapsed/2.0,0.0,1.0))
 	var c = project(position_on_map)+Vector2((id%3-1)*4,4+id%2*3)*zoom_level
 	if not get_viewport_rect().grow(30).has_point(c):
 		return
 	var moving = unit.pos != unit.prev
-	var phase = sin(elapsed*TAU*2.0)
+	var time = float(world.ticks)*2.0+elapsed+float(id%7)*0.13
+	var phase = sin(time*TAU*2.0)
 	var stride = phase*3.0 if moving else 0.0
-	var arm = phase*3.0 if moving or builder else 0.0
+	var arm = phase*3.0 if moving else 0.0
+	var working = not moving and role not in ["idle","carrier"] and unit.get("path",[]).is_empty()
+	var tool_angle = 0.0
+	if working:
+		match role:
+			"builder","woodcutter","quarry":
+				tool_angle = sin(time*5.0)*0.9-0.7
+				arm = sin(time*5.0)*4.0
+			"sawmill","weaver","tailor":
+				arm = sin(time*8.0)*2.5
+			"farm","garden","orchard":
+				arm = sin(time*3.0)*4.0
+				tool_angle = sin(time*3.0)*0.4+0.7
+			"fishery":
+				arm = sin(time*1.6)*2.0
+				tool_angle = -0.5+sin(time*1.6)*0.2
+			_:
+				arm = sin(time*2.5)*1.5
 	draw_circle(c,4*zoom_level,Color(0.1,0.12,0.09,0.4))
 	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
 	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(-stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
@@ -533,9 +564,17 @@ func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: boo
 	draw_line(c+Vector2(-3,-17)*zoom_level,c+Vector2(3,-17)*zoom_level,coat.darkened(0.25),2.5*zoom_level)
 	if loaded:
 		draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
-	if builder:
-		draw_line(c+Vector2(4,-8+arm)*zoom_level,c+Vector2(7,-14+arm)*zoom_level,Color("#785a3c"),2*zoom_level)
-		draw_line(c+Vector2(4,-14+arm)*zoom_level,c+Vector2(10,-14+arm)*zoom_level,Color("#858781"),3*zoom_level)
+	if working and role in ["builder","woodcutter","quarry","farm","garden","orchard","fishery","sawmill"]:
+		var hand = c+Vector2(4,-8+arm)*zoom_level
+		var axis = Vector2.from_angle(tool_angle-PI/2.0)
+		var length = 13.0 if role == "fishery" else 8.0
+		var tip = hand+axis*length*zoom_level
+		draw_line(hand,tip,Color("#785a3c"),1.6*zoom_level)
+		if role == "fishery":
+			draw_line(tip,tip+Vector2(0,9)*zoom_level,Color("#c8c0a3"),0.7*zoom_level)
+		else:
+			var side = axis.orthogonal()*3.5*zoom_level
+			draw_line(tip-side,tip+side,Color("#a3a39a"),2.4*zoom_level)
 
 func _load_art():
 	for kind in World.DEFINITIONS:
@@ -544,10 +583,12 @@ func _load_art():
 	sprites["hall"] = load("res://assets/buildings/hall.svg")
 	terrain_sprites["forest"] = load("res://assets/terrain/tree.svg")
 	terrain_sprites["rock"] = load("res://assets/terrain/rock.svg")
+	terrain_sprites["shrub"] = load("res://assets/terrain/shrub.svg")
 
-func _draw_sprite(texture: Texture2D, c: Vector2):
+func _draw_sprite(texture: Texture2D, c: Vector2,tint: Color = Color.WHITE,scale_factor: float = 1.0):
 	if texture != null:
-		draw_texture_rect(texture,Rect2(c+Vector2(-32,-50)*zoom_level,Vector2(64,64)*zoom_level),false)
+		var factor = zoom_level*scale_factor
+		draw_texture_rect(texture,Rect2(c+Vector2(-32,-50)*factor,Vector2(64,64)*factor),false,tint)
 
 func _draw_road(c: Vector2,p: Vector2i):
 	var bridge = world.buildings[p] == "bridge"
@@ -575,7 +616,7 @@ func _draw_building(c: Vector2, kind: String, active: bool):
 			draw_line(hub,tip,Color("#70573b"),2*zoom_level)
 			draw_line(hub+v*6*zoom_level,tip,Color("#e2cca1"),4*zoom_level)
 		draw_circle(hub,2*zoom_level,Color("#59442e"))
-	elif active and kind in ["bakery","brickworks"]:
+	elif active and kind in ["bakery","brickworks","pottery","cheesemaker"]:
 		for i in range(3):
 			var phase = fposmod(time*0.35+float(i)/3.0,1.0)
 			var smoke = c+Vector2(12+phase*10,-28-phase*20)*zoom_level
