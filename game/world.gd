@@ -3,7 +3,9 @@ extends RefCounted
 const SIZE = 32
 const HALL = Vector2i(15,15)
 const DIRS = [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
-const GOODS = ["bread","flour","grain","wood","stone"]
+const GOODS = ["bread","fish","vegetables","meat","flour","grain","wood","stone","logs","pigs","wool","cloth","clay","bricks"]
+const FOODS = ["bread","fish","vegetables","meat"]
+const LABELS = {"bread":"Хлеб","fish":"Рыба","vegetables":"Овощи","meat":"Мясо","flour":"Мука","grain":"Зерно","wood":"Доски","stone":"Камень","logs":"Брёвна","pigs":"Свиньи","wool":"Шерсть","cloth":"Ткань","clay":"Глина","bricks":"Кирпич"}
 const CAPACITY = 12
 const DEFINITIONS = {
 	"road": {"name": "Дорога", "wood": 1, "stone": 0},
@@ -13,10 +15,24 @@ const DEFINITIONS = {
 	"farm": {"name": "Ферма", "wood": 8, "stone": 2},
 	"mill": {"name": "Мельница", "wood": 10, "stone": 5},
 	"bakery": {"name": "Пекарня", "wood": 8, "stone": 6},
-	"warehouse": {"name": "Склад", "wood": 10, "stone": 5}
+	"warehouse": {"name": "Склад", "wood": 10, "stone": 5},
+	"sawmill": {"name": "Лесопилка", "wood": 6, "stone": 3},
+	"fishery": {"name": "Рыбацкая хижина", "wood": 5, "stone": 1},
+	"garden": {"name": "Огород", "wood": 4, "stone": 1},
+	"pigsty": {"name": "Свиноферма", "wood": 7, "stone": 2},
+	"butcher": {"name": "Мясная лавка", "wood": 7, "stone": 4},
+	"sheepfold": {"name": "Овчарня", "wood": 7, "stone": 2},
+	"weaver": {"name": "Ткацкая", "wood": 7, "stone": 4},
+	"claypit": {"name": "Глиняный карьер", "wood": 5, "stone": 1},
+	"brickworks": {"name": "Кирпичный цех", "wood": 8, "stone": 4}
 }
-const OUTPUTS = {"farm":"grain","mill":"flour","bakery":"bread","woodcutter":"wood","quarry":"stone"}
-const INPUTS = {"mill":"grain","bakery":"flour"}
+const OUTPUTS = {"farm":"grain","mill":"flour","bakery":"bread","woodcutter":"logs","quarry":"stone","sawmill":"wood","fishery":"fish","garden":"vegetables","pigsty":"pigs","butcher":"meat","sheepfold":"wool","weaver":"cloth","claypit":"clay","brickworks":"bricks"}
+const INPUTS = {"mill":"grain","bakery":"flour","sawmill":"logs","pigsty":"grain","butcher":"pigs","sheepfold":"grain","weaver":"wool","brickworks":"clay"}
+const RECIPES = {
+	"farm":3,"mill":2,"bakery":3,"woodcutter":3,"quarry":2,"sawmill":3,
+	"fishery":3,"garden":2,"pigsty":2,"butcher":3,"sheepfold":2,"weaver":2,"claypit":3,"brickworks":2
+}
+const TERRAIN_NEEDS = {"woodcutter":"forest","quarry":"rock","fishery":"water","claypit":"water"}
 
 var stock = {"wood": 80, "stone": 45, "grain": 12, "flour": 0, "bread": 30}
 var buildings = {}
@@ -54,6 +70,11 @@ func _init():
 			elif y < 5 and x > 12 and x < 23 and rng.randf() < 0.55:
 				kind = "rock"
 			terrain[p] = kind
+	for good in GOODS:
+		if not stock.has(good):
+			stock[good] = 0
+		if not delivered.has(good):
+			delivered[good] = 0
 	buildings[HALL] = "hall"
 	inventory[HALL] = stock.duplicate()
 	for i in range(population):
@@ -192,7 +213,7 @@ func _assign(carrier: Dictionary):
 					demand = 6-inventory[target].get(good,0)-reserved(target,good,true)
 				elif not is_storage(source) and is_storage(target):
 					demand = (100000 if target_kind == "hall" else 60)-inventory[target].get(good,0)-reserved(target,good,true)
-					priority = 100
+					priority = -80 if good in FOODS else (-35 if good in ["wood","stone"] else 30)
 				if demand <= 0:
 					continue
 				var second = route(source,target)
@@ -201,7 +222,7 @@ func _assign(carrier: Dictionary):
 				var score = priority + first.size()+second.size()
 				if score < best_score:
 					best_score = score
-					best = {"source":source,"target":target,"good":good,"amount":mini(3,mini(demand,available)),"loaded":false,"first":first,"second":second}
+					best = {"source":source,"target":target,"good":good,"amount":mini(6,mini(demand,available)),"loaded":false,"first":first,"second":second}
 	if not best.is_empty():
 		carrier.job = best
 		carrier.path = best.first.slice(1)
@@ -231,22 +252,17 @@ func step():
 		_arrive(carrier)
 	_assign_workers()
 	_advance_sites()
+	_assign_workers()
 	for p in inventory:
 		if sites.has(p) or not workers.has(p):
 			continue
-		match buildings[p]:
-			"woodcutter":
-				if nearby(p,"forest"):
-					_produce(p,"wood",2)
-			"quarry":
-				if nearby(p,"rock"):
-					_produce(p,"stone",2)
-			"farm":
-				_produce(p,"grain",3)
-			"mill":
-				_produce(p,"flour",2,"grain")
-			"bakery":
-				_produce(p,"bread",3,"flour")
+
+		var kind: String = buildings[p]
+		if not RECIPES.has(kind):
+			continue
+		if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
+			continue
+		_produce(p,OUTPUTS[kind],RECIPES[kind],INPUTS.get(kind,""))
 	for carrier in carriers:
 		if carrier.job.is_empty():
 			_assign(carrier)
@@ -255,13 +271,23 @@ func step():
 		day += 1
 
 		var need = int(ceil(population/4.0))
-		var fed = stock.bread >= need
-		_spend("bread",mini(stock.bread,need))
+
+		var fed = food_stock() >= need
+		var remaining = need
+		# Rotate food types so alternative farms are useful.
+		for offset in range(FOODS.size()):
+			var good: String = FOODS[(day+offset)%FOODS.size()]
+			var amount = mini(stock[good],remaining)
+			_spend(good,amount)
+			remaining -= amount
+			if remaining == 0:
+				break
 		hungry_days = 0 if fed else hungry_days+1
 		_refresh_stock()
-		if fed and day % 3 == 0 and population < housing_capacity() and stock.bread >= need:
+		if fed and day % 3 == 0 and population < housing_capacity() and food_stock() >= need:
 			population += 1
 			residents.append({"id":population,"role":"idle","workplace":HALL})
+	_assign_workers()
 	_update_campaign()
 
 func building_status(p: Vector2i) -> String:
@@ -280,12 +306,19 @@ func building_status(p: Vector2i) -> String:
 		lines.append("Работник назначен" if workers.has(p) else "Нет работника")
 	if route(HALL,p).is_empty():
 		lines.append("Нет связи с ратушей по дорогам")
-	var labels = {"wood":"Дерево","stone":"Камень","grain":"Зерно","flour":"Мука","bread":"Хлеб"}
+	if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
+		lines.append("Нет подходящего сырья рядом")
 	for good in GOODS:
 		var amount = inventory[p].get(good,0)
 		if amount > 0 or OUTPUTS.get(kind,"") == good or INPUTS.get(kind,"") == good:
-			lines.append("%s: %d" % [labels[good],amount])
+			lines.append("%s: %d" % [LABELS[good],amount])
 	return "\n".join(lines)
+
+func food_stock() -> int:
+	var total = 0
+	for good in FOODS:
+		total += stock[good]
+	return total
 
 func housing_capacity() -> int:
 	var capacity = 12
@@ -375,10 +408,10 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":1,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":2,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") != 1:
+	if data.get("version") not in [1,2]:
 		return false
 	for field in ["buildings","inventory","sites","delivered"]:
 		if not data.get(field) is Dictionary:
@@ -410,6 +443,8 @@ func restore(data: Dictionary) -> bool:
 			if not data.sites[p].get(field) is int or data.sites[p][field] < 0:
 				return false
 	for good in GOODS:
+		if data.get("version") == 1 and not data.delivered.has(good):
+			continue
 		if not data.delivered.get(good) is int or data.delivered[good] < 0:
 			return false
 	for c in data.carriers:
@@ -431,6 +466,9 @@ func restore(data: Dictionary) -> bool:
 	carriers.assign(data.carriers.duplicate(true))
 	residents.assign(data.residents.duplicate(true))
 	delivered = data.delivered.duplicate(true)
+	for good in GOODS:
+		if not delivered.has(good):
+			delivered[good] = 0
 	population = data.population
 	day = data.day
 	ticks = data.ticks

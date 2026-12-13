@@ -19,7 +19,7 @@ func _initialize():
 		if not check(w.build(Vector2i(x,16),"road"),"road"): return
 	if not check(w.route(World.HALL,farm).size() == 5, "shortest route"): return
 	if not check(not w.build(Vector2i(15,16),"house"), "duplicate"): return
-	for i in range(320):
+	for i in range(640):
 		w.step()
 		for p in w.inventory:
 			for good in w.inventory[p]:
@@ -29,6 +29,20 @@ func _initialize():
 	if not check(w.campaign_stage >= 2, "campaign advances"): return
 	if not check(w.housing_capacity() == 16, "housing"): return
 	if not check(w.workers.has(farm), "staffed production"): return
+	var garden = Vector2i(16,15)
+	if not check(w.build(garden,"garden"), "garden site"): return
+	for i in range(180):
+		w.step()
+	if not check(not w.sites.has(garden) and w.delivered.vegetables > 0, "alternative food delivered"): return
+	# Isolated recipe fixture: verify inputs are consumed and outputs bounded.
+	var fixture = World.new()
+	var cell = Vector2i(16,15)
+	fixture.buildings[cell] = "sawmill"
+	fixture.inventory[cell] = {"logs":4}
+	fixture._produce(cell,"wood",3,"logs")
+	if not check(fixture.inventory[cell].wood == 3 and fixture.inventory[cell].logs == 2, "sawmill recipe"): return
+	for kind in World.RECIPES:
+		if not check(World.DEFINITIONS.has(kind) and World.GOODS.has(World.OUTPUTS[kind]), "recipe catalog"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return

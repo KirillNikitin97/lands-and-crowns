@@ -52,12 +52,20 @@ func _make_ui():
 	var heading = Label.new()
 	heading.text = "СТРОИТЕЛЬСТВО"
 	column.add_child(heading)
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0,240)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	column.add_child(scroll)
+	var catalog = VBoxContainer.new()
+	catalog.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(catalog)
 	for kind in World.DEFINITIONS:
 		var d = World.DEFINITIONS[kind]
 		var button = Button.new()
 		button.text = "%s · %dд / %dк" % [d.name, d.wood, d.stone]
 		button.pressed.connect(_select.bind(kind))
-		column.add_child(button)
+		catalog.add_child(button)
 	hint = Label.new()
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(hint)
@@ -102,7 +110,7 @@ func _set_speed(value):
 
 func _refresh():
 	var s = world.stock
-	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread]
+	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d  ·  Пища %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread,world.food_stock()]
 	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
 	campaign.text = world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
 	if world.buildings.has(inspected):
@@ -230,8 +238,8 @@ func _draw():
 			draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
 
 func _draw_building(c: Vector2, kind: String):
-	if kind == "farm":
-		_diamond(c,Color("#bda74b"))
+	if kind in ["farm","garden"]:
+		_diamond(c,Color("#bda74b") if kind == "farm" else Color("#729744"))
 		for i in range(-2,3):
 			draw_line(c+Vector2(i*7-12,-6)*zoom_level,c+Vector2(i*7+12,6)*zoom_level,Color("#e4c66b"),2*zoom_level)
 		return
@@ -247,8 +255,14 @@ func _draw_building(c: Vector2, kind: String):
 		roof = Color("#777d7a")
 	elif kind == "woodcutter":
 		roof = Color("#a17b3d")
-	elif kind == "warehouse":
+	elif kind in ["warehouse","fishery"]:
 		roof = Color("#536c82")
+	elif kind in ["pigsty","sheepfold"]:
+		roof = Color("#a89463")
+	elif kind in ["brickworks","claypit"]:
+		roof = Color("#a34d3e")
+	elif kind in ["sawmill","weaver","butcher"]:
+		roof = Color("#775547")
 	_shape(c,[left+up,Vector2(0,-19)+up,right+up,front+up],roof)
 	_shape(c,[front+up,Vector2(0,-19)+up,right+up],roof.lightened(0.20))
 	if kind == "mill":
