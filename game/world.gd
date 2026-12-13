@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Mission = preload("res://game/missions.gd")
 const SIZE = 64
 const TRADE_PRICES = {"bread":3,"fish":3,"vegetables":2,"meat":4,"flour":2,"grain":1,"wood":3,"stone":3,"logs":1,"pigs":3,"wool":2,"cloth":5,"clay":1,"bricks":4}
 const LOT = 6
@@ -52,6 +53,11 @@ var imports = 0
 var orders = {}
 var route_cache = {}
 var desired_carriers = 3
+var mission_id = -1
+var mission_won = false
+var victory_day = 0
+var winter_streak = 0
+var winter_record = 0
 var delivered = {"wood":0,"stone":0,"grain":0,"flour":0,"bread":0}
 var hungry_days = 0
 var campaign_stage = 0
@@ -65,7 +71,32 @@ const GOALS = [
 var day = 1
 var ticks = 0
 
-func _init():
+func _init(id: int = -1):
+	mission_id = clampi(id,-1,Mission.LIST.size()-1)
+	terrain = _terrain_for(mission_id)
+	if mission_id >= 0:
+		var spec: Dictionary = Mission.LIST[mission_id]
+		stock.wood = spec.wood
+		stock.stone = spec.stone
+		stock.bread = spec.food
+		gold = spec.gold
+		if mission_id == 7:
+			day = 19
+			ticks = 18*8
+	for good in GOODS:
+		if not stock.has(good):
+			stock[good] = 0
+		if not delivered.has(good):
+			delivered[good] = 0
+	buildings[HALL] = "hall"
+	inventory[HALL] = stock.duplicate()
+	for i in range(population):
+		residents.append({"id":i+1,"role":"carrier" if i < 3 else "idle","workplace":HALL})
+	for i in range(3):
+		carriers.append({"id":i+1,"pos":HALL,"prev":HALL,"path":[],"job":{}})
+
+func _terrain_for(id: int) -> Dictionary:
+	var terrain_data = {}
 	var rng = RandomNumberGenerator.new()
 	rng.seed = 74531
 	for y in range(32):
@@ -79,12 +110,12 @@ func _init():
 				kind = "forest"
 			elif y < 5 and x > 12 and x < 23 and rng.randf() < 0.55:
 				kind = "rock"
-			terrain[p] = kind
+			terrain_data[p] = kind
 	# Keep the original 32x32 terrain intact for older save files.
 	for y in range(SIZE):
 		for x in range(SIZE):
 			var p = Vector2i(x,y)
-			if terrain.has(p):
+			if terrain_data.has(p):
 				continue
 			var river_x = 25 + int(round(sin(y*0.3)*2))
 			var kind = "grass"
@@ -94,18 +125,25 @@ func _init():
 				kind = "forest"
 			elif (y < 7 or y > 52) and rng.randf() < 0.35:
 				kind = "rock"
-			terrain[p] = kind
-	for good in GOODS:
-		if not stock.has(good):
-			stock[good] = 0
-		if not delivered.has(good):
-			delivered[good] = 0
-	buildings[HALL] = "hall"
-	inventory[HALL] = stock.duplicate()
-	for i in range(population):
-		residents.append({"id":i+1,"role":"carrier" if i < 3 else "idle","workplace":HALL})
-	for i in range(3):
-		carriers.append({"id":i+1,"pos":HALL,"prev":HALL,"path":[],"job":{}})
+			terrain_data[p] = kind
+	if id >= 0:
+		# Distinct seeds and resource belts, with a clear starting zone.
+		rng.seed = 91117+id*1733
+		for y in range(SIZE):
+			for x in range(SIZE):
+				var p = Vector2i(x,y)
+				if abs(x-15) <= 4 and abs(y-15) <= 4:
+					terrain_data[p] = "grass"
+				elif terrain_data[p] != "water":
+					if (x < 11+id%3 or y > 45-id) and rng.randf() < 0.30:
+						terrain_data[p] = "forest"
+					elif (y < 10+id%4 or x > 51-id%4) and rng.randf() < 0.24:
+						terrain_data[p] = "rock"
+		# Guaranteed nearby deposits, shifted between scenarios.
+		for i in range(4):
+			terrain_data[Vector2i(10-id%2,13+i)] = "forest"
+			terrain_data[Vector2i(13+i,10-id%2)] = "rock"
+	return terrain_data
 
 func is_storage(p: Vector2i) -> bool:
 	return not sites.has(p) and buildings.get(p,"") in ["hall","warehouse"]
@@ -302,12 +340,18 @@ func step():
 			continue
 		if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
 			continue
-		_produce(p,OUTPUTS[kind],RECIPES[kind],INPUTS.get(kind,""))
+		var amount: int = RECIPES[kind]
+		if mission_id >= 0 and kind in ["farm","garden"]:
+			match season_index():
+				2: amount += 1
+				3: amount = 1
+		_produce(p,OUTPUTS[kind],amount,INPUTS.get(kind,""))
 	for carrier in carriers:
 		if carrier.job.is_empty():
 			_assign(carrier)
 	_refresh_stock()
 	if ticks % 8 == 0:
+		var previous_season = season_index()
 		day += 1
 
 		var need = int(ceil(population/4.0))
@@ -323,6 +367,11 @@ func step():
 			if remaining == 0:
 				break
 		hungry_days = 0 if fed else hungry_days+1
+		if mission_id >= 0 and previous_season == 3:
+			winter_streak = winter_streak+1 if fed else 0
+			winter_record = maxi(winter_record,winter_streak)
+		else:
+			winter_streak = 0
 		_refresh_stock()
 		if fed and day % 3 == 0 and population < housing_capacity() and food_stock() >= need:
 			population += 1
@@ -423,7 +472,23 @@ func _count_completed(kind: String) -> int:
 			count += 1
 	return count
 
+func season_index() -> int:
+	return Mission.season(day)
+
+func season_name() -> String:
+	return ["Весна","Лето","Осень","Зима"][season_index()] if mission_id >= 0 else "Свободная игра"
+
 func _update_campaign():
+	if mission_id >= 0:
+		if mission_won:
+			return
+		for row in Mission.progress(mission_id,self):
+			if row[1] < row[2]:
+				return
+		if hungry_days == 0:
+			mission_won = true
+			victory_day = day
+		return
 	match campaign_stage:
 		0:
 			if _count_completed("house") >= 1 and _count_completed("farm") >= 1:
@@ -439,6 +504,14 @@ func _update_campaign():
 				campaign_stage += 1
 
 func campaign_text() -> String:
+	if mission_id >= 0:
+		var spec: Dictionary = Mission.LIST[mission_id]
+		if mission_won:
+			return "ПОБЕДА! "+spec.name+"\nЗавершено: день %d. Можно продолжать игру." % victory_day
+		var lines = [spec.name+" · "+spec.map,spec.goal]
+		for row in Mission.progress(mission_id,self):
+			lines.append("%s: %d/%d" % [row[0],row[1],row[2]])
+		return "\n".join(lines)
 	if campaign_stage >= GOALS.size():
 		return "ПОБЕДА! Поселение процветает. Можно продолжать свободную игру."
 	var goal: Dictionary = GOALS[campaign_stage]
@@ -455,11 +528,20 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":3,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":4,"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") not in [1,2,3]:
+	if data.get("version") not in [1,2,3,4]:
 		return false
+	var restored_id = -1
+	if data.get("version") == 4:
+		if not data.get("mission_id") is int or data.mission_id < -1 or data.mission_id >= Mission.LIST.size() or not data.get("mission_won") is bool:
+			return false
+		for field in ["victory_day","winter_streak","winter_record"]:
+			if not data.get(field) is int or data[field] < 0:
+				return false
+		restored_id = data.mission_id
+	var restored_terrain = _terrain_for(restored_id)
 	for field in ["buildings","inventory","sites","delivered"]:
 		if not data.get(field) is Dictionary:
 			return false
@@ -472,7 +554,7 @@ func restore(data: Dictionary) -> bool:
 	if data.buildings.get(HALL) != "hall" or not data.inventory.has(HALL) or data.residents.size() != data.population or data.carriers.size() < 3 or data.carriers.size() > data.population or data.campaign_stage > GOALS.size():
 		return false
 	for p in data.buildings:
-		if not p is Vector2i or terrain.get(p,"") != ("water" if data.buildings[p] == "bridge" else "grass") or (p != HALL and not DEFINITIONS.has(data.buildings[p])):
+		if not p is Vector2i or restored_terrain.get(p,"") != ("water" if data.buildings[p] == "bridge" else "grass") or (p != HALL and not DEFINITIONS.has(data.buildings[p])):
 			return false
 	for p in data.inventory:
 		if not data.buildings.has(p) or not data.inventory[p] is Dictionary:
@@ -507,7 +589,7 @@ func restore(data: Dictionary) -> bool:
 	for person in data.residents:
 		if not person is Dictionary or not person.get("id") is int or not person.get("role") is String or not data.buildings.has(person.get("workplace")):
 			return false
-	if data.get("version") == 3:
+	if data.get("version") >= 3:
 		for field in ["gold","exports","imports","desired_carriers"]:
 			if not data.get(field) is int or data[field] < 0:
 				return false
@@ -516,6 +598,12 @@ func restore(data: Dictionary) -> bool:
 		for p in data.orders:
 			if data.buildings.get(p) != "market" or data.sites.has(p) or not data.orders[p] is Dictionary or data.orders[p].get("good") not in GOODS:
 				return false
+	mission_id = restored_id
+	terrain = restored_terrain
+	mission_won = data.get("mission_won",false)
+	victory_day = data.get("victory_day",0)
+	winter_streak = data.get("winter_streak",0)
+	winter_record = data.get("winter_record",0)
 	gold = data.get("gold",60)
 	exports = data.get("exports",0)
 	imports = data.get("imports",0)

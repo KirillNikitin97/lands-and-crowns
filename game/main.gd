@@ -1,6 +1,7 @@
 extends Node2D
 
 const World = preload("res://game/world.gd")
+const Mission = preload("res://game/missions.gd")
 const HALF_W = 32.0
 const HALF_H = 16.0
 var world = World.new()
@@ -32,6 +33,12 @@ var menu_layer: CanvasLayer
 var selected_buttons = {}
 var menu_open = true
 var resume_speed = 1
+var mission_select: OptionButton
+var mission_brief: Label
+var mission_start: Button
+var mission_progress = 0
+var next_mission: Button
+var recorded_victory = false
 const CATEGORIES = {
 	"Все здания": [],
 	"Инфраструктура":["road","bridge","house","warehouse","market"],
@@ -43,6 +50,7 @@ const CATEGORIES = {
 func _ready():
 	pan = get_viewport_rect().size * 0.5
 	pan.y -= 32 * HALF_H
+	_load_progress()
 	_load_art()
 	_make_ui()
 	_make_menu()
@@ -70,6 +78,10 @@ func _make_ui():
 	menu_button.text = "Меню"
 	menu_button.pressed.connect(_show_menu)
 	bar.add_child(menu_button)
+	next_mission = Button.new()
+	next_mission.text = "Следующая миссия"
+	next_mission.pressed.connect(_next_mission)
+	bar.add_child(next_mission)
 	var side = PanelContainer.new()
 	layer.add_child(side)
 	side.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
@@ -188,7 +200,11 @@ func _refresh():
 	var s = world.stock
 	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d  ·  Пища %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread,world.food_stock()]
 	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
-	campaign.text = world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
+	if world.mission_id >= 0 and world.mission_won and not recorded_victory:
+		recorded_victory = true
+		_record_progress()
+	next_mission.visible = world.mission_won and world.mission_id >= 0 and world.mission_id < Mission.LIST.size()-1
+	campaign.text = world.season_name() + " · " + world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
 	trade_panel.visible = world.market_ready(inspected)
 	if trade_panel.visible:
 		var good: String = World.GOODS[trade_good.selected]
@@ -241,6 +257,7 @@ func _load():
 	if world.load_game():
 		elapsed = 0.0
 		speed = 0
+		recorded_victory = false
 		_refresh()
 		queue_redraw()
 		status.text = "Игра загружена. Пауза."
@@ -330,6 +347,11 @@ func _draw():
 				color = Color("#526b3a")
 			elif kind == "rock":
 				color = Color("#8a8b7b")
+			if world.mission_id >= 0 and kind in ["grass","forest","rock"]:
+				if world.season_index() == 3:
+					color = color.lerp(Color("#d4d9ce"),0.62)
+				elif world.season_index() == 2:
+					color = color.lerp(Color("#ad9351"),0.24)
 			_diamond(c,color)
 			if kind == "grass":
 				var shift = Vector2((x*17+y*11)%23-11,(x*7+y*13)%11-5)*zoom_level
@@ -508,7 +530,19 @@ func _make_menu():
 	crest.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	crest.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	column.add_child(crest)
-	for option in ["Продолжить игру","Новая партия","Загрузить сохранение","Выйти"]:
+	mission_select = OptionButton.new()
+	column.add_child(mission_select)
+	mission_select.item_selected.connect(_mission_selected)
+	mission_brief = Label.new()
+	mission_brief.custom_minimum_size.x = 420
+	mission_brief.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(mission_brief)
+	mission_start = Button.new()
+	mission_start.text = "Начать миссию"
+	mission_start.pressed.connect(_start_selected)
+	column.add_child(mission_start)
+	_update_mission_select()
+	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Выйти"]:
 		var button = Button.new()
 		button.text = option
 		button.custom_minimum_size.y = 44
@@ -534,8 +568,9 @@ func _menu_action(option: String):
 	match option:
 		"Продолжить игру":
 			_hide_menu()
-		"Новая партия":
+		"Свободная игра":
 			world = World.new()
+			recorded_victory = false
 			inspected = Vector2i(-1,-1)
 			elapsed = 0.0
 			zoom_level = 1.0
@@ -549,3 +584,54 @@ func _menu_action(option: String):
 			_load()
 		"Выйти":
 			get_tree().quit()
+
+func _load_progress():
+	var config = ConfigFile.new()
+	if config.load("user://campaign.cfg") == OK:
+		mission_progress = clampi(int(config.get_value("campaign","unlocked",0)),0,Mission.LIST.size()-1)
+
+func _record_progress():
+	if world.mission_id >= mission_progress:
+		mission_progress = mini(world.mission_id+1,Mission.LIST.size()-1)
+		var config = ConfigFile.new()
+		config.set_value("campaign","unlocked",mission_progress)
+		config.save("user://campaign.cfg")
+	_update_mission_select()
+
+func _update_mission_select():
+	var current = maxi(0,mission_select.selected)
+	mission_select.clear()
+	for i in range(Mission.LIST.size()):
+		mission_select.add_item("%d. %s%s" % [i+1,Mission.LIST[i].name," · закрыта" if i > mission_progress else ""])
+		mission_select.set_item_disabled(i,i > mission_progress)
+	mission_select.select(mini(current,mission_progress))
+	_mission_selected(mission_select.selected)
+
+func _mission_selected(index: int):
+	var spec: Dictionary = Mission.LIST[index]
+	mission_brief.text = spec.map+"\n"+spec.goal+"\n"+spec.tip
+	mission_start.disabled = index > mission_progress
+
+func _start_selected():
+	_start_mission(mission_select.selected)
+
+func _next_mission():
+	if world.mission_won and world.mission_id < Mission.LIST.size()-1:
+		_start_mission(world.mission_id+1)
+
+func _start_mission(id: int):
+	if id < 0 or id > mission_progress or id >= Mission.LIST.size():
+		return
+	world = World.new(id)
+	recorded_victory = false
+	inspected = Vector2i(-1,-1)
+	selected = "road"
+	hover = Vector2i(-1,-1)
+	elapsed = 0.0
+	zoom_level = 1.0
+	pan = get_viewport_rect().size*0.5-Vector2(0,32*HALF_H)
+	resume_speed = 1
+	status.text = ""
+	_hide_menu()
+	_populate_catalog(category.selected)
+	_refresh()

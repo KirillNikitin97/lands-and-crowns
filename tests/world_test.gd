@@ -66,6 +66,26 @@ func _initialize():
 	if not check(not trading.build(Vector2i(17,15),"bridge"), "bridge not on grass"): return
 	var trade_clone = World.new()
 	if not check(trade_clone.restore(trading.snapshot()) and trade_clone.snapshot() == trading.snapshot(), "trade save"): return
+	var Mission = preload("res://game/missions.gd")
+	if not check(Mission.LIST.size() == 10, "ten missions"): return
+	for id in range(10):
+		var scenario = World.new(id)
+		if not check(scenario.terrain.size() == World.SIZE*World.SIZE and scenario.terrain[World.HALL] == "grass", "scenario terrain"): return
+		if not check(not Mission.progress(id,scenario).is_empty() and not scenario.mission_won, "scenario goals"): return
+		var other = World.new()
+		if not check(other.restore(scenario.snapshot()) and other.terrain == scenario.terrain and other.snapshot() == scenario.snapshot(), "scenario save"): return
+	var first = World.new(0)
+	first.buildings[Vector2i(15,16)] = "road"
+	first.buildings[Vector2i(16,16)] = "house"
+	first.buildings[Vector2i(14,16)] = "farm"
+	first.route_cache.clear()
+	first._update_campaign()
+	if not check(first.mission_won and first.victory_day == 1, "mission victory"): return
+	var winter = World.new(7)
+	if not check(winter.season_index() == 3, "winter starts in winter"): return
+	for i in range(48):
+		winter.step()
+	if not check(winter.winter_record == 6 and winter.mission_won, "winter survival"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
