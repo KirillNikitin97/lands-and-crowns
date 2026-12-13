@@ -1,0 +1,56 @@
+name: Publish verified RC2
+on:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/publish-rc2.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-verified-rc2
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERIFIED_RUN: '49140060128'
+      VERIFIED_COMMIT: eef2d7b405d214a3c66853c5d915c4706676e551
+      VERIFIED_SHA256: 38ab55e60d06ab895992f8b5829a73e00b36f46f17aeaa05c23f471d9ed259ae
+      TAG: v1.0.0-rc.2
+    steps:
+      - name: Verify completed CI and Windows execution
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" | jq -e --arg sha "$VERIFIED_COMMIT" '.head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" | jq -e '.jobs | any(.name == "windows-runtime" and .conclusion == "success")'
+      - name: Retrieve exact tested executable
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$VERIFIED_RUN" --name LandsAndCrowns-Windows-x64 --dir dist
+          cd dist
+          echo "$VERIFIED_SHA256  LandsAndCrowns.exe" | sha256sum --check
+          sha256sum LandsAndCrowns.exe > SHA256SUMS.txt
+          zip -9 LandsAndCrowns-Windows-x64.zip LandsAndCrowns.exe SHA256SUMS.txt
+      - name: Publish prerelease without replacing an existing release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; no files replaced."
+            exit 0
+          fi
+          cat > /tmp/notes.md <<'EOF'
+          Мирная кампания — кандидат на релиз 1.0 RC.2.
+          Все 10 сценариев прошли автоматическую симуляцию, проверены сохранения, экспорт и headless-запуск EXE на Windows.
+          Скачайте LandsAndCrowns-Windows-x64.zip или отдельный EXE. Godot устанавливать не требуется.
+          EXE не подписан. Контрольная сумма SHA256 приложена.
+          Ручная визуальная приёмка, звук и FPS на пользовательском компьютере пока не подтверждены. Военных механик нет.
+          EOF
+          gh release create "$TAG" dist/LandsAndCrowns.exe dist/LandsAndCrowns-Windows-x64.zip dist/SHA256SUMS.txt --target "$VERIFIED_COMMIT" --title "Земли и короны — 1.0 RC.2" --notes-file /tmp/notes.md --prerelease
