@@ -2,13 +2,14 @@ extends RefCounted
 
 const Mission = preload("res://game/missions.gd")
 const SIZE = 64
-const TRADE_PRICES = {"bread":3,"fish":3,"vegetables":2,"meat":4,"flour":2,"grain":1,"wood":3,"stone":3,"logs":1,"pigs":3,"wool":2,"cloth":5,"clay":1,"bricks":4}
+const TRADE_PRICES = {"bread":3,"fish":3,"vegetables":2,"meat":4,"flour":2,"grain":1,"wood":3,"stone":3,"logs":1,"pigs":3,"wool":2,"cloth":5,"clay":1,"bricks":4,"apples":3,"honey":5,"milk":3,"cheese":5,"pots":4,"clothes":6}
 const LOT = 6
 const HALL = Vector2i(15,15)
 const DIRS = [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
-const GOODS = ["bread","fish","vegetables","meat","flour","grain","wood","stone","logs","pigs","wool","cloth","clay","bricks"]
-const FOODS = ["bread","fish","vegetables","meat"]
-const LABELS = {"bread":"Хлеб","fish":"Рыба","vegetables":"Овощи","meat":"Мясо","flour":"Мука","grain":"Зерно","wood":"Доски","stone":"Камень","logs":"Брёвна","pigs":"Свиньи","wool":"Шерсть","cloth":"Ткань","clay":"Глина","bricks":"Кирпич"}
+const GOODS = ["bread","fish","vegetables","meat","flour","grain","wood","stone","logs","pigs","wool","cloth","clay","bricks","apples","honey","milk","cheese","pots","clothes"]
+const FOODS = ["bread","fish","vegetables","meat","apples","honey","milk","cheese"]
+const SERVICES = ["well","tavern","chapel","clinic","school"]
+const LABELS = {"bread":"Хлеб","fish":"Рыба","vegetables":"Овощи","meat":"Мясо","flour":"Мука","grain":"Зерно","wood":"Доски","stone":"Камень","logs":"Брёвна","pigs":"Свиньи","wool":"Шерсть","cloth":"Ткань","clay":"Глина","bricks":"Кирпич","apples":"Яблоки","honey":"Мёд","milk":"Молоко","cheese":"Сыр","pots":"Посуда","clothes":"Одежда"}
 const CAPACITY = 12
 const DEFINITIONS = {
 	"road": {"name": "Дорога", "wood": 1, "stone": 0},
@@ -29,13 +30,24 @@ const DEFINITIONS = {
 	"claypit": {"name": "Глиняный карьер", "wood": 5, "stone": 1},
 	"brickworks": {"name": "Кирпичный цех", "wood": 8, "stone": 4},
 	"market": {"name": "Рынок", "wood": 8, "stone": 4},
-	"bridge": {"name": "Мост", "wood": 3, "stone": 1}
+	"bridge": {"name": "Мост", "wood": 3, "stone": 1},
+	"well": {"name": "Колодец", "wood": 3, "stone": 5},
+	"tavern": {"name": "Трактир", "wood": 10, "stone": 5},
+	"chapel": {"name": "Церковь", "wood": 12, "stone": 12},
+	"clinic": {"name": "Лечебница", "wood": 10, "stone": 6},
+	"school": {"name": "Школа", "wood": 10, "stone": 5},
+	"orchard": {"name": "Плодовый сад", "wood": 5, "stone": 1},
+	"apiary": {"name": "Пасека", "wood": 5, "stone": 1},
+	"cattle": {"name": "Коровник", "wood": 9, "stone": 3},
+	"cheesemaker": {"name": "Сыроварня", "wood": 8, "stone": 4},
+	"pottery": {"name": "Гончарная", "wood": 7, "stone": 4},
+	"tailor": {"name": "Портняжная", "wood": 8, "stone": 4}
 }
-const OUTPUTS = {"farm":"grain","mill":"flour","bakery":"bread","woodcutter":"logs","quarry":"stone","sawmill":"wood","fishery":"fish","garden":"vegetables","pigsty":"pigs","butcher":"meat","sheepfold":"wool","weaver":"cloth","claypit":"clay","brickworks":"bricks"}
-const INPUTS = {"mill":"grain","bakery":"flour","sawmill":"logs","pigsty":"grain","butcher":"pigs","sheepfold":"grain","weaver":"wool","brickworks":"clay"}
+const OUTPUTS = {"farm":"grain","mill":"flour","bakery":"bread","woodcutter":"logs","quarry":"stone","sawmill":"wood","fishery":"fish","garden":"vegetables","pigsty":"pigs","butcher":"meat","sheepfold":"wool","weaver":"cloth","claypit":"clay","brickworks":"bricks","orchard":"apples","apiary":"honey","cattle":"milk","cheesemaker":"cheese","pottery":"pots","tailor":"clothes"}
+const INPUTS = {"mill":"grain","bakery":"flour","sawmill":"logs","pigsty":"grain","butcher":"pigs","sheepfold":"grain","weaver":"wool","brickworks":"clay","cattle":"grain","cheesemaker":"milk","pottery":"clay","tailor":"cloth"}
 const RECIPES = {
 	"farm":3,"mill":2,"bakery":3,"woodcutter":3,"quarry":2,"sawmill":3,
-	"fishery":3,"garden":2,"pigsty":2,"butcher":3,"sheepfold":2,"weaver":2,"claypit":3,"brickworks":2
+	"fishery":3,"garden":2,"pigsty":2,"butcher":3,"sheepfold":2,"weaver":2,"claypit":3,"brickworks":2,"orchard":3,"apiary":2,"cattle":3,"cheesemaker":2,"pottery":2,"tailor":2
 }
 const TERRAIN_NEEDS = {"woodcutter":"forest","quarry":"rock","fishery":"water","claypit":"water"}
 
@@ -47,6 +59,8 @@ var carriers: Array[Dictionary] = []
 var sites = {}
 var residents: Array[Dictionary] = []
 var workers = {}
+var produced = {}
+var consumed = {}
 var gold = 60
 var exports = 0
 var imports = 0
@@ -84,6 +98,8 @@ func _init(id: int = -1):
 			day = 19
 			ticks = 18*8
 	for good in GOODS:
+		produced[good] = 0
+		consumed[good] = 0
 		if not stock.has(good):
 			stock[good] = 0
 		if not delivered.has(good):
@@ -162,6 +178,7 @@ func _spend(good: String, amount: int):
 		var available = maxi(0,inventory[p].get(good,0)-reserved(p,good,false))
 		var used = mini(amount,available)
 		inventory[p][good] = inventory[p].get(good,0)-used
+		consumed[good] = consumed.get(good,0)+used
 		amount -= used
 		if amount == 0:
 			break
@@ -254,7 +271,9 @@ func _produce(p: Vector2i, good: String, amount: int, input: String = ""):
 		if items.get(input,0) < 2:
 			return
 		items[input] -= 2
+		consumed[input] = consumed.get(input,0)+2
 	items[good] = items.get(good,0)+amount
+	produced[good] = produced.get(good,0)+amount
 
 func _assign(carrier: Dictionary):
 	var best: Dictionary = {}
@@ -341,7 +360,7 @@ func step():
 		if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
 			continue
 		var amount: int = RECIPES[kind]
-		if mission_id >= 0 and kind in ["farm","garden"]:
+		if mission_id >= 0 and kind in ["farm","garden","orchard","apiary"]:
 			match season_index():
 				2: amount += 1
 				3: amount = 1
@@ -373,7 +392,7 @@ func step():
 		else:
 			winter_streak = 0
 		_refresh_stock()
-		if fed and day % 3 == 0 and population < housing_capacity() and food_stock() >= need:
+		if fed and day % growth_interval() == 0 and population < housing_capacity() and food_stock() >= need:
 			population += 1
 			residents.append({"id":population,"role":"idle","workplace":HALL})
 	_recruit_carrier()
@@ -394,6 +413,8 @@ func building_status(p: Vector2i) -> String:
 		lines.append("Дерево %d/%d · камень %d/%d" % [inventory[p].get("wood",0),site.wood,inventory[p].get("stone",0),site.stone])
 	elif OUTPUTS.has(kind):
 		lines.append("Работник назначен" if workers.has(p) else "Нет работника")
+	elif kind in SERVICES:
+		lines.append("Обслуживает жителей" if service_active(p) else "Требуется дорога и работник")
 	elif kind == "market":
 		if orders.has(p):
 			var order: Dictionary = orders[p]
@@ -445,7 +466,7 @@ func _assign_workers():
 		if _materials_ready(p) and not route(HALL,p).is_empty():
 			tasks.append(p)
 	for p in buildings:
-		if OUTPUTS.has(buildings[p]) and not sites.has(p) and not route(HALL,p).is_empty():
+		if (OUTPUTS.has(buildings[p]) or buildings[p] in SERVICES) and not sites.has(p) and not route(HALL,p).is_empty():
 			tasks.append(p)
 	for p in tasks:
 		for person in residents:
@@ -528,13 +549,13 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":4,"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":5,"produced":produced.duplicate(true),"consumed":consumed.duplicate(true),"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") not in [1,2,3,4]:
+	if data.get("version") not in [1,2,3,4,5]:
 		return false
 	var restored_id = -1
-	if data.get("version") == 4:
+	if data.get("version") >= 4:
 		if not data.get("mission_id") is int or data.mission_id < -1 or data.mission_id >= Mission.LIST.size() or not data.get("mission_won") is bool:
 			return false
 		for field in ["victory_day","winter_streak","winter_record"]:
@@ -572,7 +593,7 @@ func restore(data: Dictionary) -> bool:
 			if not data.sites[p].get(field) is int or data.sites[p][field] < 0:
 				return false
 	for good in GOODS:
-		if data.get("version") == 1 and not data.delivered.has(good):
+		if data.get("version") < 5 and not data.delivered.has(good):
 			continue
 		if not data.delivered.get(good) is int or data.delivered[good] < 0:
 			return false
@@ -598,6 +619,20 @@ func restore(data: Dictionary) -> bool:
 		for p in data.orders:
 			if data.buildings.get(p) != "market" or data.sites.has(p) or not data.orders[p] is Dictionary or data.orders[p].get("good") not in GOODS:
 				return false
+	if data.get("version") == 5:
+		for field in ["produced","consumed"]:
+			if not data.get(field) is Dictionary:
+				return false
+			for good in GOODS:
+				if not data[field].get(good) is int or data[field][good] < 0:
+					return false
+	produced = data.get("produced",{}).duplicate(true)
+	consumed = data.get("consumed",{}).duplicate(true)
+	for good in GOODS:
+		if not produced.has(good):
+			produced[good] = 0
+		if not consumed.has(good):
+			consumed[good] = 0
 	mission_id = restored_id
 	terrain = restored_terrain
 	mission_won = data.get("mission_won",false)
@@ -706,3 +741,46 @@ func _recruit_carrier():
 			person.workplace = HALL
 			carriers.append({"id":person.id,"pos":HALL,"prev":HALL,"path":[],"job":{}})
 			return
+
+func service_active(p: Vector2i) -> bool:
+	return buildings.get(p,"") in SERVICES and not sites.has(p) and workers.has(p) and not route(HALL,p).is_empty()
+
+func service_coverage() -> Dictionary:
+	var coverage = {}
+	var housing = [HALL]
+	for p in buildings:
+		if buildings[p] == "house" and not sites.has(p) and not route(HALL,p).is_empty():
+			housing.append(p)
+	for kind in SERVICES:
+		var covered = 0
+		for home in housing:
+			for p in buildings:
+				if buildings[p] != kind or not service_active(p):
+					continue
+				var distance = route(home,p)
+				if not distance.is_empty() and distance.size() <= 15:
+					covered += 1
+					break
+		coverage[kind] = int(round(100.0*covered/housing.size()))
+	return coverage
+
+func satisfaction() -> int:
+	var result = 35 if hungry_days > 0 else 65
+	var coverage = service_coverage()
+	for kind in SERVICES:
+		result += int(coverage[kind]*0.07)
+	return clampi(result,0,100)
+
+func growth_interval() -> int:
+	return 2 if satisfaction() >= 85 else 3
+
+func economy_report() -> String:
+	var rows = ["Ресурс — запас / произведено / израсходовано"]
+	for good in GOODS:
+		rows.append("%s — %d / %d / %d" % [LABELS[good],stock[good],produced.get(good,0),consumed.get(good,0)])
+	rows.append("")
+	rows.append("Обслуживание жилых зданий (по дорогам)")
+	var coverage = service_coverage()
+	for kind in SERVICES:
+		rows.append("%s: %d%%" % [DEFINITIONS[kind].name,coverage[kind]])
+	return "\n".join(rows)

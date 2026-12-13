@@ -86,6 +86,23 @@ func _initialize():
 	for i in range(48):
 		winter.step()
 	if not check(winter.winter_record == 6 and winter.mission_won, "winter survival"): return
+	if not check(World.DEFINITIONS.size() == 30 and World.GOODS.size() == 20,"expanded catalog"): return
+	var town = World.new()
+	var well = Vector2i(16,16)
+	if not check(town.build(Vector2i(15,16),"road") and town.build(well,"well"),"well site"): return
+	for i in range(60):
+		town.step()
+	if not check(town.service_active(well) and town.service_coverage().well == 100,"well service"): return
+	if not check(town.satisfaction() >= 42,"satisfaction effect"): return
+	var dairy = Vector2i(17,16)
+	town.buildings[dairy] = "cheesemaker"
+	town.inventory[dairy] = {"milk":4}
+	town._produce(dairy,"cheese",2,"milk")
+	if not check(town.produced.cheese == 2 and town.consumed.milk == 2,"statistics and recipe"): return
+	town.route_cache.clear()
+	town._assign_workers()
+	var town_clone = World.new()
+	if not check(town_clone.restore(town.snapshot()) and town_clone.snapshot() == town.snapshot(),"service and statistics save"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return

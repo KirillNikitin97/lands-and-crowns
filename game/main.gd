@@ -39,12 +39,16 @@ var mission_start: Button
 var mission_progress = 0
 var next_mission: Button
 var recorded_victory = false
+var report_window: Window
+var report_text: RichTextLabel
 const CATEGORIES = {
 	"Все здания": [],
 	"Инфраструктура":["road","bridge","house","warehouse","market"],
 	"Добыча":["woodcutter","quarry","claypit","fishery"],
 	"Продовольствие":["farm","mill","bakery","garden","pigsty","butcher"],
-	"Ремёсла":["sawmill","sheepfold","weaver","brickworks"]
+	"Ремёсла":["sawmill","sheepfold","weaver","brickworks","pottery","tailor"],
+	"Общественные здания":["well","tavern","chapel","clinic","school"],
+	"Сады и животноводство":["orchard","apiary","cattle","cheesemaker"]
 }
 
 func _ready():
@@ -54,6 +58,7 @@ func _ready():
 	_load_art()
 	_make_ui()
 	_make_menu()
+	_make_report()
 	_refresh()
 	_show_menu()
 
@@ -163,6 +168,10 @@ func _make_ui():
 	overview.offset_bottom = -42
 	var overview_box = VBoxContainer.new()
 	overview.add_child(overview_box)
+	var report_button = Button.new()
+	report_button.text = "Отчёт экономики"
+	report_button.pressed.connect(_show_report)
+	overview_box.add_child(report_button)
 	economy = Label.new()
 	economy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	overview_box.add_child(economy)
@@ -205,6 +214,9 @@ func _refresh():
 		_record_progress()
 	next_mission.visible = world.mission_won and world.mission_id >= 0 and world.mission_id < Mission.LIST.size()-1
 	campaign.text = world.season_name() + " · " + world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
+	campaign.text += "\nУдовлетворённость: %d%%" % world.satisfaction()
+	if report_window.visible:
+		report_text.text = world.economy_report()
 	trade_panel.visible = world.market_ready(inspected)
 	if trade_panel.visible:
 		var good: String = World.GOODS[trade_good.selected]
@@ -635,3 +647,24 @@ func _start_mission(id: int):
 	_hide_menu()
 	_populate_catalog(category.selected)
 	_refresh()
+
+func _make_report():
+	report_window = Window.new()
+	report_window.title = "Хозяйственный отчёт"
+	report_window.size = Vector2i(530,600)
+	report_window.min_size = Vector2i(350,350)
+	report_window.visible = false
+	report_window.close_requested.connect(func(): report_window.hide())
+	add_child(report_window)
+	report_text = RichTextLabel.new()
+	report_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	report_text.offset_left = 16
+	report_text.offset_top = 12
+	report_text.offset_right = -16
+	report_text.offset_bottom = -12
+	report_text.add_theme_font_size_override("normal_font_size",16)
+	report_window.add_child(report_text)
+
+func _show_report():
+	report_text.text = world.economy_report()
+	report_window.popup_centered()
