@@ -15,6 +15,7 @@ var dragging = false
 var stats: Label
 var hint: Label
 var status: Label
+var campaign: Label
 
 func _ready():
 	pan = get_viewport_rect().size * 0.5
@@ -26,9 +27,9 @@ func _make_ui():
 	var layer = CanvasLayer.new()
 	add_child(layer)
 	var top = PanelContainer.new()
+	layer.add_child(top)
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	top.offset_bottom = 48
-	layer.add_child(top)
 	var bar = HBoxContainer.new()
 	top.add_child(bar)
 	stats = Label.new()
@@ -44,8 +45,8 @@ func _make_ui():
 	side.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
 	side.offset_left = -228
 	side.offset_right = -12
-	side.offset_top = -225
-	side.offset_bottom = 225
+	side.offset_top = -300
+	side.offset_bottom = 300
 	var column = VBoxContainer.new()
 	side.add_child(column)
 	var heading = Label.new()
@@ -63,6 +64,26 @@ func _make_ui():
 	status = Label.new()
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(status)
+	var actions = HBoxContainer.new()
+	column.add_child(actions)
+	var save_button = Button.new()
+	save_button.text = "Сохранить"
+	save_button.pressed.connect(_save)
+	actions.add_child(save_button)
+	var load_button = Button.new()
+	load_button.text = "Загрузить"
+	load_button.pressed.connect(_load)
+	actions.add_child(load_button)
+	var mission = PanelContainer.new()
+	layer.add_child(mission)
+	mission.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	mission.offset_left = 12
+	mission.offset_top = 56
+	mission.offset_right = 310
+	mission.offset_bottom = 190
+	campaign = Label.new()
+	campaign.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mission.add_child(campaign)
 	var bottom = Label.new()
 	layer.add_child(bottom)
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
@@ -83,8 +104,24 @@ func _refresh():
 	var s = world.stock
 	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread]
 	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
+	campaign.text = world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
 	if world.buildings.has(inspected):
 		status.text = world.building_status(inspected)
+
+func _save():
+	inspected = Vector2i(-1,-1)
+	status.text = "Игра сохранена." if world.save_game() else "Не удалось сохранить игру."
+
+func _load():
+	inspected = Vector2i(-1,-1)
+	if world.load_game():
+		elapsed = 0.0
+		speed = 0
+		_refresh()
+		queue_redraw()
+		status.text = "Игра загружена. Пауза."
+	else:
+		status.text = "Сохранение отсутствует или повреждено."
 
 func project(p: Vector2) -> Vector2:
 	return pan + Vector2((p.x-p.y)*HALF_W,(p.x+p.y)*HALF_H)*zoom_level
@@ -105,7 +142,7 @@ func _unhandled_input(event):
 			var p = unproject(event.position)
 			inspected = p
 			if not world.buildings.has(p):
-				status.text = "Построено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
+				status.text = "Размещено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
 			_refresh()
 	if event is InputEventMouseMotion:
 		if dragging:
@@ -172,7 +209,14 @@ func _draw():
 			elif world.terrain[p] == "rock":
 				_shape(c,[Vector2(-15,0),Vector2(-7,-17),Vector2(8,-20),Vector2(16,0)],Color("#b0aea0"))
 			var kind = world.buildings.get(p,"")
-			if kind != "" and kind != "road":
+			if world.sites.has(p):
+				_diamond(c,Color("#a58a61"))
+				for offset in [Vector2(-13,-3),Vector2(12,-3)]:
+					draw_line(c+offset*zoom_level,c+(offset+Vector2(0,-17))*zoom_level,Color("#76502f"),3*zoom_level)
+				draw_line(c+Vector2(-13,-20)*zoom_level,c+Vector2(12,-20)*zoom_level,Color("#b69b6b"),3*zoom_level)
+				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(30,4)*zoom_level),Color("#503e2b"))
+				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(10*world.sites[p].progress,4)*zoom_level),Color("#b1c774"))
+			elif kind != "" and kind != "road":
 				_draw_building(c,kind)
 
 	# Carriers interpolate between the last two simulation cells.
