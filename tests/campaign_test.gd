@@ -132,6 +132,16 @@ func play(w,id: int) -> bool:
 			carriers(w,4)
 			if not construct(w,["orchard","garden","apiary","house","house","house","warehouse","warehouse"]): return false
 		9:
+			# Reserve avenues before surrounding the town hall with buildings.
+			for direction in World.DIRS:
+				for distance in range(1,8):
+					var cell = World.HALL+direction*distance
+					var ground = w.terrain.get(cell,"")
+					if ground not in ["grass","water"]:
+						break
+					if not w.build(cell,"bridge" if ground == "water" else "road"):
+						failure = "cannot establish main avenue"
+						return false
 			carriers(w,4)
 			if not construct(w,["orchard","garden","apiary","house","house","house","woodcutter","sawmill","quarry"]): return false
 			if not grow(w,20): return false

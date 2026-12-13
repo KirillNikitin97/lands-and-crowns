@@ -786,7 +786,24 @@ func save_game(path: String = "user://peaceful.save") -> bool:
 	file.close()
 	if not ok:
 		return false
-	return DirAccess.rename_absolute(ProjectSettings.globalize_path(path+".tmp"),ProjectSettings.globalize_path(path)) == OK
+	var absolute = ProjectSettings.globalize_path(path)
+	# Keep the last known valid generation. Never replace a good backup
+	# with a damaged primary after recovery.
+	if FileAccess.file_exists(path):
+		var verifier = get_script().new()
+		if verifier.load_game(path):
+			if DirAccess.copy_absolute(absolute,absolute+".bak.tmp") != OK:
+				return false
+			if DirAccess.rename_absolute(absolute+".bak.tmp",absolute+".bak") != OK:
+				return false
+	return DirAccess.rename_absolute(absolute+".tmp",absolute) == OK
+
+func load_with_recovery(path: String = "user://peaceful-auto.save") -> int:
+	if load_game(path):
+		return 1
+	if load_game(path+".bak"):
+		return 2
+	return 0
 
 func load_game(path: String = "user://peaceful.save") -> bool:
 	var file = FileAccess.open(path,FileAccess.READ)

@@ -49,6 +49,9 @@ var report_text: RichTextLabel
 var tutorial_label: Label
 var tutorial_button: Button
 var tutorial_enabled = true
+var autosave_enabled = true
+var session_started = false
+const AUTO_SAVE_PATH = "user://peaceful-auto.save"
 var search_buildings: LineEdit
 var minimap_dirty = true
 var minimap_world_id = -1
@@ -69,6 +72,7 @@ func _ready():
 	sound = Sound.new()
 	add_child(sound)
 	_load_progress()
+	_load_game_preferences()
 	_load_art()
 	_make_ui()
 	_make_menu()
@@ -340,14 +344,16 @@ func _save():
 
 func _load():
 	inspected = Vector2i(-1,-1)
-	if world.load_game():
+	var result = world.load_with_recovery("user://peaceful.save")
+	if result > 0:
+		session_started = true
 		minimap_dirty = true
 		elapsed = 0.0
 		speed = 0
 		recorded_victory = false
 		_refresh()
 		queue_redraw()
-		status.text = "Игра загружена. Пауза."
+		status.text = "Игра загружена. Пауза." if result == 1 else "Восстановлена резервная копия. Пауза."
 	else:
 		status.text = "Сохранение отсутствует или повреждено."
 
@@ -409,6 +415,8 @@ func _process(delta):
 		var unfinished = world.sites.size()
 		var previous_output = world.produced.get("wood",0)+world.produced.get("stone",0)+world.produced.get("bricks",0)
 		world.step()
+		if autosave_enabled and session_started and world.ticks % 32 == 0:
+			_autosave()
 		if world.sites.size() < unfinished:
 			sound.play_effect("finish")
 		elif world.ticks % 4 == 0 and world.produced.get("wood",0)+world.produced.get("stone",0)+world.produced.get("bricks",0) > previous_output:
@@ -725,12 +733,17 @@ func _make_menu():
 	mission_start.pressed.connect(_start_selected)
 	column.add_child(mission_start)
 	_update_mission_select()
-	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Настройки звука","Выйти"]:
+	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Восстановить автосохранение","Настройки звука","Выйти"]:
 		var button = Button.new()
 		button.text = option
 		button.custom_minimum_size.y = 38
 		button.pressed.connect(_menu_action.bind(option))
 		column.add_child(button)
+	var auto_toggle = CheckButton.new()
+	auto_toggle.text = "Автосохранение каждые 4 игровых дня"
+	auto_toggle.button_pressed = autosave_enabled
+	auto_toggle.toggled.connect(func(value): autosave_enabled = value; _save_game_preferences())
+	column.add_child(auto_toggle)
 	_apply_theme(menu_layer,_medieval_theme())
 
 func _show_menu():
@@ -750,8 +763,10 @@ func _hide_menu():
 func _menu_action(option: String):
 	match option:
 		"Продолжить игру":
+			session_started = true
 			_hide_menu()
 		"Свободная игра":
+			session_started = true
 			world = World.new()
 			recorded_victory = false
 			inspected = Vector2i(-1,-1)
@@ -765,9 +780,13 @@ func _menu_action(option: String):
 		"Загрузить сохранение":
 			_hide_menu()
 			_load()
+		"Восстановить автосохранение":
+			_restore_autosave()
 		"Настройки звука":
 			audio_window.popup_centered()
 		"Выйти":
+			if autosave_enabled and session_started:
+				_autosave()
 			get_tree().quit()
 
 func _load_progress():
@@ -808,6 +827,7 @@ func _start_mission(id: int):
 	if id < 0 or id > mission_progress or id >= Mission.LIST.size():
 		return
 	world = World.new(id)
+	session_started = true
 	recorded_victory = false
 	inspected = Vector2i(-1,-1)
 	selected = "road"
@@ -957,3 +977,40 @@ func _clear_trade_rule():
 	world.clear_trade_rule(inspected)
 	trade_note = "Автоторговля выключена; принятый заказ будет завершён."
 	_refresh()
+
+func _autosave():
+	if not world.save_game(AUTO_SAVE_PATH):
+		status.text = "Не удалось создать автосохранение."
+
+func _restore_autosave():
+	var result = world.load_with_recovery(AUTO_SAVE_PATH)
+	if result == 0:
+		_hide_menu()
+		status.text = "Автосохранение отсутствует или повреждено."
+		speed = 0
+		return
+	session_started = true
+	recorded_victory = false
+	inspected = Vector2i(-1,-1)
+	elapsed = 0
+	minimap_dirty = true
+	_hide_menu()
+	speed = 0
+	_refresh()
+	queue_redraw()
+	status.text = "Автосохранение загружено." if result == 1 else "Восстановлена предыдущая резервная копия."
+
+func _load_game_preferences():
+	var config = ConfigFile.new()
+	if config.load("user://gameplay.cfg") == OK:
+		autosave_enabled = bool(config.get_value("gameplay","autosave",true))
+
+func _save_game_preferences():
+	var config = ConfigFile.new()
+	config.set_value("gameplay","autosave",autosave_enabled)
+	config.save("user://gameplay.cfg")
+
+func _notification(what):
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if autosave_enabled and session_started:
+			_autosave()

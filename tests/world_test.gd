@@ -165,6 +165,22 @@ func _initialize():
 	var budget = World.new()
 	if not check(budget.build(Vector2i(16,15),"house"),"budget house"): return
 	if not check(budget.stock.wood == 80 and budget.build_budget("wood") == 72,"construction commitments"): return
+	var recovery = World.new()
+	var recovery_path = "user://test-recovery.save"
+	for suffix in ["",".bak",".tmp",".bak.tmp"]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(recovery_path+suffix))
+	var original = recovery.snapshot()
+	if not check(recovery.save_game(recovery_path),"first recovery save"): return
+	recovery.step()
+	if not check(recovery.save_game(recovery_path),"second recovery save"): return
+	var recovered = World.new()
+	if not check(recovered.load_with_recovery(recovery_path) == 1 and recovered.snapshot() == recovery.snapshot(),"primary recovery"): return
+	var corrupted = FileAccess.open(recovery_path,FileAccess.WRITE)
+	corrupted.store_var({"version":999})
+	corrupted.close()
+	if not check(recovered.load_with_recovery(recovery_path) == 2 and recovered.snapshot() == original,"corrupted primary fallback"): return
+	for suffix in ["",".bak",".tmp",".bak.tmp"]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(recovery_path+suffix))
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
