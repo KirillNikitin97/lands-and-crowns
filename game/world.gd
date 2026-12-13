@@ -66,6 +66,7 @@ var gold = 60
 var exports = 0
 var imports = 0
 var orders = {}
+var trade_rules = {}
 var route_cache = {}
 var desired_carriers = 3
 var mission_id = -1
@@ -295,6 +296,12 @@ func _produce(p: Vector2i, good: String, amount: int, input: String = ""):
 	produced[good] = produced.get(good,0)+amount
 
 func _assign(carrier: Dictionary):
+	var projected_food = food_stock()
+	for p in inventory:
+		if is_storage(p):
+			for good in FOODS:
+				projected_food += reserved(p,good,true)
+	var food_target = int(ceil(population/4.0))*4
 	var best: Dictionary = {}
 	var best_score = 1000000
 	for source in inventory:
@@ -323,18 +330,27 @@ func _assign(carrier: Dictionary):
 					var order: Dictionary = orders[target]
 					if order.good == good:
 						demand = LOT-inventory[target].get(good,0)-reserved(target,good,true)
-						priority = 15
+						priority = -35
 				elif INPUTS.get(target_kind,"") == good:
 					demand = 6-inventory[target].get(good,0)-reserved(target,good,true)
+					priority = -65 if inventory[target].get(good,0) < 2 else -25
 				elif not is_storage(source) and is_storage(target):
 					demand = (100000 if target_kind == "hall" else 60)-inventory[target].get(good,0)-reserved(target,good,true)
-					priority = -80 if good in FOODS else (-35 if good in ["wood","stone"] else 30)
+					if good in FOODS:
+						priority = -95 if projected_food < food_target else 5
+						# Prefer a full or blocked production buffer over repeated tiny shipments.
+						if available >= CAPACITY-3:
+							priority -= 18
+					else:
+						priority = -25 if good in ["wood","stone"] else 10
+						if available >= CAPACITY-3:
+							priority -= 18
 				if demand <= 0:
 					continue
 				var second = route(source,target)
 				if second.is_empty():
 					continue
-				var score = priority + first.size()+second.size()
+				var score = priority + first.size()+second.size()-mini(6,mini(demand,available))*2
 				if score < best_score:
 					best_score = score
 					best = {"source":source,"target":target,"good":good,"amount":mini(6,mini(demand,available)),"loaded":false,"first":first,"second":second}
@@ -417,6 +433,7 @@ func step():
 			residents.append({"id":population,"role":"idle","workplace":HALL})
 	_recruit_carrier()
 	_assign_workers()
+	_process_trade_rules()
 	_update_campaign()
 
 func building_status(p: Vector2i) -> String:
@@ -441,6 +458,9 @@ func building_status(p: Vector2i) -> String:
 			lines.append("Продажа: %s %d/%d" % [LABELS[order.good],inventory[p].get(order.good,0),LOT])
 		else:
 			lines.append("Торговля доступна при наличии дороги")
+		if trade_rules.has(p):
+			var rule: Dictionary = trade_rules[p]
+			lines.append("Автоторговля: %s %s, порог %d" % ["купить" if rule.buying else "продать",LABELS[rule.good],rule.threshold])
 	if route(HALL,p).is_empty():
 		lines.append("Нет связи с ратушей по дорогам")
 	if TERRAIN_NEEDS.has(kind) and not nearby(p,TERRAIN_NEEDS[kind]):
@@ -616,10 +636,10 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":6,"journeys":journeys.duplicate(true),"produced":produced.duplicate(true),"consumed":consumed.duplicate(true),"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":7,"trade_rules":trade_rules.duplicate(true),"journeys":journeys.duplicate(true),"produced":produced.duplicate(true),"consumed":consumed.duplicate(true),"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") not in [1,2,3,4,5,6]:
+	if data.get("version") not in [1,2,3,4,5,6,7]:
 		return false
 	var restored_id = -1
 	if data.get("version") >= 4:
@@ -693,7 +713,7 @@ func restore(data: Dictionary) -> bool:
 			for good in GOODS:
 				if not data[field].get(good) is int or data[field][good] < 0:
 					return false
-	if data.get("version") == 6:
+	if data.get("version") >= 6:
 		if not data.get("journeys") is Dictionary:
 			return false
 		for id in data.journeys:
@@ -706,6 +726,16 @@ func restore(data: Dictionary) -> bool:
 			for cell in trip.path:
 				if not data.buildings.has(cell):
 					return false
+	if data.get("version") >= 7:
+		if not data.get("trade_rules") is Dictionary:
+			return false
+		for p in data.trade_rules:
+			var rule = data.trade_rules[p]
+			if data.buildings.get(p) != "market" or data.sites.has(p) or not rule is Dictionary:
+				return false
+			if rule.get("good") not in GOODS or not rule.get("buying") is bool or not rule.get("threshold") is int or rule.threshold < 0 or rule.threshold > 999:
+				return false
+	trade_rules = data.get("trade_rules",{}).duplicate(true)
 	journeys = data.get("journeys",{}).duplicate(true)
 	produced = data.get("produced",{}).duplicate(true)
 	consumed = data.get("consumed",{}).duplicate(true)
@@ -857,7 +887,7 @@ func growth_interval() -> int:
 	return 2 if satisfaction() >= 85 else 3
 
 func economy_report() -> String:
-	var rows = ["Ресурс — запас / произведено / израсходовано"]
+	var rows = [logistics_report(),"","Ресурс — запас / произведено / израсходовано"]
 	for good in GOODS:
 		rows.append("%s — %d / %d / %d" % [LABELS[good],stock[good],produced.get(good,0),consumed.get(good,0)])
 	rows.append("")
@@ -866,3 +896,54 @@ func economy_report() -> String:
 	for kind in SERVICES:
 		rows.append("%s: %d%%" % [DEFINITIONS[kind].name,coverage[kind]])
 	return "\n".join(rows)
+
+func set_trade_rule(p: Vector2i,good: String,buying: bool,threshold: int) -> bool:
+	if not market_ready(p) or good not in GOODS or threshold < 0 or threshold > 999:
+		return false
+	trade_rules[p] = {"good":good,"buying":buying,"threshold":threshold}
+	return true
+
+func clear_trade_rule(p: Vector2i):
+	trade_rules.erase(p)
+
+func _process_trade_rules():
+	# One lot per market at a time; no repeated imports while goods wait for collection.
+	for p in trade_rules:
+		if not market_ready(p) or not market_empty(p):
+			continue
+		var rule: Dictionary = trade_rules[p]
+		var good: String = rule.good
+		if rule.buying:
+			var incoming = 0
+			for c in carriers:
+				if not c.job.is_empty() and c.job.good == good and c.job.loaded:
+					incoming += c.job.amount
+			if stock[good]+incoming < rule.threshold and gold >= trade_price(good,true):
+				trade(p,good,true)
+		elif stock[good] >= rule.threshold+LOT:
+			trade(p,good,false)
+
+func logistics_report() -> String:
+	var active = 0
+	var loaded = 0
+	for carrier in carriers:
+		if not carrier.job.is_empty():
+			active += 1
+			if carrier.job.loaded:
+				loaded += 1
+	var lines = ["Носильщики: %d/%d заняты, %d с грузом" % [active,carriers.size(),loaded]]
+	var blocked = 0
+	for p in inventory:
+		if sites.has(p) or not OUTPUTS.has(buildings[p]):
+			continue
+		var kind: String = buildings[p]
+		var output: String = OUTPUTS[kind]
+		if inventory[p].get(output,0) >= CAPACITY-RECIPES[kind]+1:
+			lines.append("%s: переполнен склад продукции" % DEFINITIONS[kind].name)
+			blocked += 1
+		elif worker_arrived(p) and INPUTS.has(kind) and inventory[p].get(INPUTS[kind],0) < 2:
+			lines.append("%s: не хватает сырья" % DEFINITIONS[kind].name)
+			blocked += 1
+	if blocked == 0:
+		lines.append("Нет выявленных заторов производства")
+	return "\n".join(lines)

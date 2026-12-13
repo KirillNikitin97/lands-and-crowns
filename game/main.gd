@@ -21,6 +21,8 @@ var campaign: Label
 var trade_panel: VBoxContainer
 var trade_good: OptionButton
 var trade_price_label: Label
+var auto_mode: OptionButton
+var auto_threshold: SpinBox
 var economy: Label
 var minimap: TextureRect
 var minimap_marker: ColorRect
@@ -152,6 +154,28 @@ func _make_ui():
 		button.text = "Купить 6" if buying else "Продать 6"
 		button.pressed.connect(_trade.bind(buying))
 		trades.add_child(button)
+	var auto_row = HBoxContainer.new()
+	trade_panel.add_child(auto_row)
+	auto_mode = OptionButton.new()
+	auto_mode.add_item("Автопокупка")
+	auto_mode.add_item("Автопродажа")
+	auto_row.add_child(auto_mode)
+	auto_threshold = SpinBox.new()
+	auto_threshold.min_value = 0
+	auto_threshold.max_value = 999
+	auto_threshold.value = 24
+	auto_threshold.tooltip_text = "Порог запаса: покупать ниже, продавать сверх порога"
+	auto_row.add_child(auto_threshold)
+	var auto_actions = HBoxContainer.new()
+	trade_panel.add_child(auto_actions)
+	var apply_rule = Button.new()
+	apply_rule.text = "Авто: вкл."
+	apply_rule.pressed.connect(_apply_trade_rule)
+	auto_actions.add_child(apply_rule)
+	var stop_rule = Button.new()
+	stop_rule.text = "Выкл."
+	stop_rule.pressed.connect(_clear_trade_rule)
+	auto_actions.add_child(stop_rule)
 	var recruit = Button.new()
 	recruit.text = "+ Носильщик"
 	recruit.pressed.connect(_recruit)
@@ -881,3 +905,14 @@ func _draw_build_preview():
 	else:
 		_diamond(c,tint)
 	_draw_tile_outline(c,Color("#d4eaa0") if valid else Color("#db8b79"))
+
+func _apply_trade_rule():
+	var good: String = World.GOODS[trade_good.selected]
+	var ok = world.set_trade_rule(inspected,good,auto_mode.selected == 0,int(auto_threshold.value))
+	trade_note = "Правило автоторговли включено." if ok else "Не удалось создать правило."
+	_refresh()
+
+func _clear_trade_rule():
+	world.clear_trade_rule(inspected)
+	trade_note = "Автоторговля выключена; принятый заказ будет завершён."
+	_refresh()

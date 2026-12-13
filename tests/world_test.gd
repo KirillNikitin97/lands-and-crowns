@@ -144,7 +144,24 @@ func _initialize():
 		bread_world.step()
 		if bread_world.mission_won:
 			break
-	if not check(bread_world.mission_won,"mission two actual victory"): return
+	if not check(bread_world.mission_won,"mission two actual victory; bread=%d food=%d hunger=%d" % [bread_world.delivered.bread,bread_world.food_stock(),bread_world.hungry_days]): return
+	var automatic = World.new()
+	var auto_market = Vector2i(16,16)
+	if not check(automatic.build(Vector2i(15,16),"road") and automatic.build(auto_market,"market"),"automatic market"): return
+	for i in range(80):
+		automatic.step()
+	if not check(automatic.set_trade_rule(auto_market,"wood",false,60),"set sell rule"): return
+	for i in range(80):
+		automatic.step()
+	if not check(automatic.exports == 6 and automatic.stock.wood >= 60,"automatic sale preserves reserve"): return
+	if not check(automatic.set_trade_rule(auto_market,"cloth",true,6),"set buy rule"): return
+	for i in range(80):
+		automatic.step()
+	if not check(automatic.imports == 6 and automatic.stock.cloth == 6,"automatic import stops at threshold"): return
+	var auto_clone = World.new()
+	if not check(auto_clone.restore(automatic.snapshot()) and auto_clone.snapshot() == automatic.snapshot(),"auto trade save"): return
+	automatic.clear_trade_rule(auto_market)
+	if not check(not automatic.trade_rules.has(auto_market),"disable rule"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
