@@ -1,0 +1,194 @@
+extends Node2D
+
+const World = preload("res://game/world.gd")
+const HALF_W = 32.0
+const HALF_H = 16.0
+var world = World.new()
+var selected = "road"
+var speed = 1
+var elapsed = 0.0
+var zoom_level = 1.0
+var pan = Vector2.ZERO
+var hover = Vector2i(-1,-1)
+var dragging = false
+var stats: Label
+var hint: Label
+var status: Label
+
+func _ready():
+	pan = get_viewport_rect().size * 0.5
+	pan.y -= 32 * HALF_H
+	_make_ui()
+	_refresh()
+
+func _make_ui():
+	var layer = CanvasLayer.new()
+	add_child(layer)
+	var top = PanelContainer.new()
+	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	top.offset_bottom = 48
+	layer.add_child(top)
+	var bar = HBoxContainer.new()
+	top.add_child(bar)
+	stats = Label.new()
+	stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(stats)
+	for value in [0,1,2,4]:
+		var button = Button.new()
+		button.text = "Пауза" if value == 0 else str(value) + "×"
+		button.pressed.connect(_set_speed.bind(value))
+		bar.add_child(button)
+	var side = PanelContainer.new()
+	layer.add_child(side)
+	side.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+	side.offset_left = -228
+	side.offset_right = -12
+	side.offset_top = -225
+	side.offset_bottom = 225
+	var column = VBoxContainer.new()
+	side.add_child(column)
+	var heading = Label.new()
+	heading.text = "СТРОИТЕЛЬСТВО"
+	column.add_child(heading)
+	for kind in World.DEFINITIONS:
+		var d = World.DEFINITIONS[kind]
+		var button = Button.new()
+		button.text = "%s · %dд / %dк" % [d.name, d.wood, d.stone]
+		button.pressed.connect(_select.bind(kind))
+		column.add_child(button)
+	hint = Label.new()
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(hint)
+	status = Label.new()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(status)
+	var bottom = Label.new()
+	layer.add_child(bottom)
+	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	bottom.offset_top = -32
+	bottom.offset_left = 12
+	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom.text = "ЛКМ: строить   |   ПКМ: камера   |   Колесо: масштаб   |   WASD: камера"
+
+func _select(kind):
+	selected = kind
+	_refresh()
+
+func _set_speed(value):
+	speed = value
+	_refresh()
+
+func _refresh():
+	var s = world.stock
+	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread]
+	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nЛесорубу нужен лес, каменоломне — скалы (до 3 клеток)."
+
+func project(p: Vector2) -> Vector2:
+	return pan + Vector2((p.x-p.y)*HALF_W,(p.x+p.y)*HALF_H)*zoom_level
+
+func unproject(p: Vector2) -> Vector2i:
+	var v = (p-pan)/zoom_level
+	return Vector2i(roundi((v.x/HALF_W+v.y/HALF_H)*0.5),roundi((v.y/HALF_H-v.x/HALF_W)*0.5))
+
+func _unhandled_input(event):
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			dragging = event.pressed
+		elif event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			var old = zoom_level
+			zoom_level = clampf(zoom_level * (1.12 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0/1.12),0.45,2.0)
+			pan = event.position - (event.position-pan)*zoom_level/old
+		elif event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			var p = unproject(event.position)
+			status.text = "Построено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
+			_refresh()
+	if event is InputEventMouseMotion:
+		if dragging:
+			pan += event.relative
+		hover = unproject(event.position)
+	queue_redraw()
+
+func _process(delta):
+	if dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		dragging = false
+	var direction = Vector2(float(Input.is_physical_key_pressed(KEY_A))-float(Input.is_physical_key_pressed(KEY_D)),float(Input.is_physical_key_pressed(KEY_W))-float(Input.is_physical_key_pressed(KEY_S)))
+	if direction != Vector2.ZERO:
+		pan += direction.normalized() * delta * 500.0
+		hover = unproject(get_viewport().get_mouse_position())
+		queue_redraw()
+	elapsed += delta * speed
+	while elapsed >= 2.0:
+		elapsed -= 2.0
+		world.step()
+		_refresh()
+
+func _diamond(center: Vector2, color: Color):
+	var w = HALF_W*zoom_level
+	var h = HALF_H*zoom_level
+	draw_colored_polygon(PackedVector2Array([center+Vector2(0,-h),center+Vector2(w,0),center+Vector2(0,h),center+Vector2(-w,0)]),color)
+
+func _shape(center: Vector2, points: Array, color: Color):
+	var vertices = PackedVector2Array()
+	for p in points:
+		vertices.append(center + p*zoom_level)
+	draw_colored_polygon(vertices,color)
+
+func _draw():
+	draw_rect(get_viewport_rect(),Color("#283429"))
+	for y in range(World.SIZE):
+		for x in range(World.SIZE):
+			var p = Vector2i(x,y)
+			var c = project(Vector2(p))
+			var kind = world.terrain[p]
+			var color = Color("#75894a").lightened(float((x*13+y*7)%5)*0.017)
+			if kind == "water":
+				color = Color("#4b8297")
+			elif kind == "forest":
+				color = Color("#526b3a")
+			elif kind == "rock":
+				color = Color("#8a8b7b")
+			_diamond(c,color)
+			if world.buildings.get(p,"") == "road":
+				_diamond(c,Color("#b9a17c"))
+			if p == hover:
+				_diamond(c,Color("#a8cc75") if world.can_build(p,selected) else Color("#bc7771"))
+	for depth in range(World.SIZE*2-1):
+		for x in range(World.SIZE):
+			var y = depth-x
+			if y < 0 or y >= World.SIZE:
+				continue
+			var p = Vector2i(x,y)
+			var c = project(Vector2(p))
+			if world.terrain[p] == "forest":
+				draw_line(c,c+Vector2(0,-15)*zoom_level,Color("#59452e"),4*zoom_level)
+				_shape(c,[Vector2(-12,-10),Vector2(0,-38),Vector2(12,-10)],Color("#2f5234"))
+			elif world.terrain[p] == "rock":
+				_shape(c,[Vector2(-15,0),Vector2(-7,-17),Vector2(8,-20),Vector2(16,0)],Color("#b0aea0"))
+			var kind = world.buildings.get(p,"")
+			if kind != "" and kind != "road":
+				_draw_building(c,kind)
+
+func _draw_building(c: Vector2, kind: String):
+	if kind == "farm":
+		_diamond(c,Color("#bda74b"))
+		for i in range(-2,3):
+			draw_line(c+Vector2(i*7-12,-6)*zoom_level,c+Vector2(i*7+12,6)*zoom_level,Color("#e4c66b"),2*zoom_level)
+		return
+	var height = 28.0 if kind == "hall" else 18.0
+	var left = Vector2(-21,-7)
+	var front = Vector2(0,5)
+	var right = Vector2(21,-7)
+	var up = Vector2(0,-height)
+	_shape(c,[left,front,front+up,left+up],Color("#a89069"))
+	_shape(c,[front,right,right+up,front+up],Color("#d4bf96"))
+	var roof = Color("#8e4d32")
+	if kind == "quarry":
+		roof = Color("#777d7a")
+	elif kind == "woodcutter":
+		roof = Color("#a17b3d")
+	_shape(c,[left+up,Vector2(0,-19)+up,right+up,front+up],roof)
+	_shape(c,[front+up,Vector2(0,-19)+up,right+up],roof.lightened(0.20))
+	if kind == "mill":
+		var hub = c+Vector2(0,-height-8)*zoom_level
+		draw_line(hub+Vector2(-13,-13)*zoom_level,hub+Vector2(13,13)*zoom_level,Color("#dfc59a"),4*zoom_level)
+		draw_line(hub+Vector2(-13,13)*zoom_level,hub+Vector2(13,-13)*zoom_level,Color("#dfc59a"),4*zoom_level)
