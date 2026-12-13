@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  windows-export:
+  simulation-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -24,10 +24,6 @@ jobs:
           curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -o /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot
           sudo install -m 755 "/tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
-          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -o /tmp/templates.tpz
-          unzip -q /tmp/templates.tpz -d /tmp/godot-templates
-          mkdir -p "$HOME/.local/share/godot/export_templates"
-          mv /tmp/godot-templates/templates "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
       - name: Import project
         run: godot --headless --path . --editor --import
       - name: Test world simulation
@@ -44,15 +40,72 @@ jobs:
           set -o pipefail
           godot --headless --path . --script res://tests/visual_test.gd 2>&1 | tee /tmp/visual.log
           if grep -E 'SCRIPT ERROR|Parse Error|ERROR:' /tmp/visual.log; then exit 1; fi
-      - name: Export Windows x64
+  windows-export:
+    needs: simulation-tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GODOT_VERSION: 4.4.1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Godot, templates and resource editor
+        shell: pwsh
         run: |
-          mkdir -p build
-          godot --headless --path . --export-release "Windows Desktop" build/LandsAndCrowns.exe
-          test -s build/LandsAndCrowns.exe
+          $ErrorActionPreference = "Stop"
+          $v = $env:GODOT_VERSION
+          $base = "https://github.com/godotengine/godot/releases/download/$v-stable"
+          $tools = Join-Path $env:RUNNER_TEMP "godot-tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          curl.exe -fL --retry 3 "$base/Godot_v$v-stable_win64.exe.zip" -o "$tools/godot.zip"
+          if ($LASTEXITCODE) { throw "Editor download failed" }
+          Expand-Archive "$tools/godot.zip" "$tools/editor"
+          curl.exe -fL --retry 3 "$base/Godot_v$v-stable_export_templates.tpz" -o "$tools/templates.zip"
+          if ($LASTEXITCODE) { throw "Templates download failed" }
+          Expand-Archive "$tools/templates.zip" "$tools/templates"
+          $config = Join-Path $env:APPDATA "Godot"
+          $templates = Join-Path $config "export_templates"
+          New-Item -ItemType Directory -Force $templates | Out-Null
+          Move-Item "$tools/templates/templates" "$templates/$v.stable"
+          curl.exe -fL --retry 3 "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" -o "$tools/rcedit.exe"
+          if ($LASTEXITCODE) { throw "Resource editor download failed" }
+          $rcedit = ("$tools/rcedit.exe" -replace '\\','/')
+          @"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/windows/rcedit = "$rcedit"
+          "@ | Set-Content -Encoding utf8 "$config/editor_settings-4.4.tres"
+          $editor = Get-ChildItem "$tools/editor" -Filter "*_console.exe" -Recurse | Select-Object -First 1
+          if (-not $editor) { throw "Console editor missing" }
+          "GODOT_EDITOR=$($editor.FullName)" >> $env:GITHUB_ENV
+      - name: Import and export Windows executable with application icon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & $env:GODOT_EDITOR --headless --path . --editor --import
+          if ($LASTEXITCODE) { throw "Import failed" }
+          New-Item -ItemType Directory -Force build | Out-Null
+          & $env:GODOT_EDITOR --headless --path . --export-release "Windows Desktop" build/LandsAndCrowns.exe 2>&1 | Tee-Object "$env:RUNNER_TEMP/export.log"
+          if ($LASTEXITCODE) { throw "Export failed" }
+          if (Select-String -Path "$env:RUNNER_TEMP/export.log" -Pattern "SCRIPT ERROR|Parse Error|ERROR:|Could not modify") { throw "Export reported an error" }
+          $exe = Get-Item "build/LandsAndCrowns.exe"
+          if ($exe.Length -le 0) { throw "Empty executable" }
+          if ($exe.VersionInfo.ProductName -ne "Lands & Crowns") { throw "Missing application metadata: $($exe.VersionInfo.ProductName)" }
+          if ($exe.VersionInfo.FileVersion -notmatch "^1\.0\.0\.3") { throw "Unexpected file version: $($exe.VersionInfo.FileVersion)" }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+          if ($null -eq $icon) { throw "No embedded executable icon" }
+          $icon.ToBitmap().Save("$env:RUNNER_TEMP/application-icon.png")
+          $exe.VersionInfo | Format-List ProductName,FileDescription,FileVersion,ProductVersion
       - uses: actions/upload-artifact@v4
         with:
           name: LandsAndCrowns-Windows-x64
           path: build/LandsAndCrowns.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-application-icon
+          path: ${{ runner.temp }}/application-icon.png
           if-no-files-found: error
 
   windows-runtime:

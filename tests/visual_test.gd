@@ -27,5 +27,26 @@ func _run():
 	scene.queue_redraw()
 	await process_frame
 	await process_frame
-	print("Visual integration: loaded building assets and rendered active mission")
+	# Exercise the UI at two window sizes, including search, mission selection and menu.
+	for dimensions in [Vector2i(1280,800),Vector2i(1600,900)]:
+		root.size = dimensions
+		await process_frame
+		scene._show_menu()
+		await process_frame
+		if not scene.menu.visible or not scene.menu_layer.visible:
+			push_error("Menu visibility failure")
+			quit(1)
+			return
+		scene._hide_menu()
+		scene.search_buildings.text = "Дом"
+		scene._populate_catalog(0)
+		if not scene.selected_buttons.has("house") or scene.selected_buttons.size() != 1:
+			push_error("Building search failure")
+			quit(1)
+			return
+		scene.search_buildings.clear()
+		scene._populate_catalog(0)
+		scene._refresh()
+		await process_frame
+	print("Visual integration: assets, active mission, menu and search passed")
 	quit(0)
