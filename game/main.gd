@@ -47,6 +47,7 @@ var report_text: RichTextLabel
 var tutorial_label: Label
 var tutorial_button: Button
 var tutorial_enabled = true
+var search_buildings: LineEdit
 var minimap_dirty = true
 var minimap_world_id = -1
 var minimap_buildings = -1
@@ -116,6 +117,10 @@ func _make_ui():
 		category.add_item(name)
 	category.item_selected.connect(_populate_catalog)
 	column.add_child(category)
+	search_buildings = LineEdit.new()
+	search_buildings.placeholder_text = "Поиск здания…"
+	search_buildings.text_changed.connect(func(_value): _populate_catalog(category.selected))
+	column.add_child(search_buildings)
 	var scroll = ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0,240)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -241,7 +246,7 @@ func _set_speed(value):
 func _refresh():
 	var s = world.stock
 	stats.text = "  День %d  ·  Жители %d  ·  Дерево %d  Камень %d  Зерно %d  Мука %d  Хлеб %d  ·  Пища %d" % [world.day, world.population,s.wood,s.stone,s.grain,s.flour,s.bread,world.food_stock()]
-	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
+	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\n" + _building_help(selected)
 	if world.mission_id >= 0 and world.mission_won and not recorded_victory:
 		recorded_victory = true
 		sound.play_effect("victory")
@@ -444,7 +449,7 @@ func _draw():
 			if world.buildings.get(p,"") in ["road","bridge"]:
 				_draw_road(c,p)
 			if p == hover:
-				_diamond(c,Color("#a8cc75") if world.can_build(p,selected) else Color("#bc7771"))
+				_draw_tile_outline(c,Color("#d4eaa0") if world.can_build(p,selected) else Color("#db8b79"))
 	for depth in range(bounds.position.x+bounds.position.y,bounds.end.x+bounds.end.y):
 		for x in range(bounds.position.x,bounds.end.x):
 			var y = depth-x
@@ -466,6 +471,10 @@ func _draw():
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(10*world.sites[p].progress,4)*zoom_level),Color("#b1c774"))
 			elif kind != "" and kind not in ["road","bridge"]:
 				_draw_building(c,kind,world.worker_arrived(p))
+				if (World.OUTPUTS.has(kind) or kind in World.SERVICES) and not world.worker_arrived(p):
+					var marker = c+Vector2(0,-43)*zoom_level
+					draw_circle(marker,4*zoom_level,Color("#40392b"))
+					draw_circle(marker,2.7*zoom_level,Color("#e3bd6c") if world.workers.has(p) else Color("#cb7765"))
 
 	# Workers travel and are rendered individually; stationary workers stand beside their jobs.
 	for person in world.residents:
@@ -478,6 +487,7 @@ func _draw():
 		_draw_person(trip,palette,false,person.id,person.role == "builder")
 	for carrier in world.carriers:
 		_draw_person(carrier,Color("#466786"),not carrier.job.is_empty() and carrier.job.loaded,carrier.id,false)
+	_draw_build_preview()
 	_draw_atmosphere()
 
 func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: bool):
@@ -492,9 +502,11 @@ func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: boo
 	draw_circle(c,4*zoom_level,Color(0.1,0.12,0.09,0.4))
 	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
 	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(-stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
-	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(0,-12)*zoom_level,coat,5*zoom_level)
+	_shape(c,[Vector2(-3,-12),Vector2(3,-12),Vector2(4,-5),Vector2(-4,-5)],coat)
+	draw_line(c+Vector2(-3,-7)*zoom_level,c+Vector2(3,-7)*zoom_level,Color("#66543b"),1.4*zoom_level)
 	draw_line(c+Vector2(0,-11)*zoom_level,c+Vector2(4,-8+arm)*zoom_level,coat.lightened(0.2),2*zoom_level)
-	draw_circle(c+Vector2(0,-15)*zoom_level,3.5*zoom_level,Color("#e4c29a"))
+	draw_circle(c+Vector2(0,-15)*zoom_level,3.2*zoom_level,Color("#dcb48b"))
+	draw_line(c+Vector2(-3,-17)*zoom_level,c+Vector2(3,-17)*zoom_level,coat.darkened(0.25),2.5*zoom_level)
 	if loaded:
 		draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
 	if builder:
@@ -554,6 +566,8 @@ func _populate_catalog(index: int):
 	var kinds: Array = World.DEFINITIONS.keys() if index == 0 else CATEGORIES[name]
 	for kind in kinds:
 		var d = World.DEFINITIONS[kind]
+		if not search_buildings.text.is_empty() and not d.name.to_lower().contains(search_buildings.text.to_lower()):
+			continue
 		var button = Button.new()
 		button.text = "%s · %dд / %dк" % [d.name,d.wood,d.stone]
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -562,6 +576,7 @@ func _populate_catalog(index: int):
 		if sprites.has(kind):
 			button.icon = sprites[kind]
 			button.expand_icon = true
+		button.tooltip_text = _building_help(kind)
 		button.custom_minimum_size.y = 42
 		button.pressed.connect(_select.bind(kind))
 		catalog.add_child(button)
@@ -613,14 +628,15 @@ func _make_menu():
 	background.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	menu = PanelContainer.new()
-	menu.custom_minimum_size.x = 390
+	menu.custom_minimum_size.x = 470
 	center.add_child(menu)
 	var column = VBoxContainer.new()
 	menu.add_child(column)
 	var title = Label.new()
 	title.text = "ЗЕМЛИ И КОРОНЫ"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size",32)
+	title.add_theme_font_size_override("font_size",36)
+	title.add_theme_color_override("font_color",Color("#f0ce84"))
 	column.add_child(title)
 	var subtitle = Label.new()
 	subtitle.text = "Рассвет поселения · мирная кампания"
@@ -628,7 +644,7 @@ func _make_menu():
 	column.add_child(subtitle)
 	var crest = TextureRect.new()
 	crest.texture = sprites["hall"]
-	crest.custom_minimum_size = Vector2(0,140)
+	crest.custom_minimum_size = Vector2(0,115)
 	crest.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	crest.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	column.add_child(crest)
@@ -647,7 +663,7 @@ func _make_menu():
 	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Настройки звука","Выйти"]:
 		var button = Button.new()
 		button.text = option
-		button.custom_minimum_size.y = 44
+		button.custom_minimum_size.y = 38
 		button.pressed.connect(_menu_action.bind(option))
 		column.add_child(button)
 	_apply_theme(menu_layer,_medieval_theme())
@@ -833,5 +849,35 @@ func _tutorial_select():
 	if step.is_empty():
 		return
 	category.select(0)
+	search_buildings.clear()
 	_populate_catalog(0)
 	_select(step.kind)
+
+func _building_help(kind: String) -> String:
+	var d: Dictionary = World.DEFINITIONS[kind]
+	var lines = ["Доски: %d · камень: %d" % [d.wood,d.stone]]
+	if World.OUTPUTS.has(kind):
+		lines.append("Производит: "+World.LABELS[World.OUTPUTS[kind]])
+	if World.INPUTS.has(kind):
+		lines.append("Сырьё: "+World.LABELS[World.INPUTS[kind]])
+	if World.TERRAIN_NEEDS.has(kind):
+		lines.append("Рядом: "+{"water":"вода","rock":"скалы","forest":"лес"}[World.TERRAIN_NEEDS[kind]])
+	if kind not in ["road","bridge"]:
+		lines.append("Нужна дорога к ратуше")
+	return "\n".join(lines)
+
+func _draw_tile_outline(c: Vector2,color: Color):
+	var points = PackedVector2Array([c+Vector2(0,-HALF_H)*zoom_level,c+Vector2(HALF_W,0)*zoom_level,c+Vector2(0,HALF_H)*zoom_level,c+Vector2(-HALF_W,0)*zoom_level,c+Vector2(0,-HALF_H)*zoom_level])
+	draw_polyline(points,color,maxf(1.0,2.0*zoom_level),true)
+
+func _draw_build_preview():
+	if menu_open or not world.terrain.has(hover) or world.buildings.has(hover):
+		return
+	var c = project(Vector2(hover))
+	var valid = world.can_build(hover,selected)
+	var tint = Color(0.83,1.0,0.73,0.60) if valid else Color(1.0,0.46,0.35,0.52)
+	if sprites.has(selected) and sprites[selected] != null:
+		draw_texture_rect(sprites[selected],Rect2(c+Vector2(-32,-50)*zoom_level,Vector2(64,64)*zoom_level),false,tint)
+	else:
+		_diamond(c,tint)
+	_draw_tile_outline(c,Color("#d4eaa0") if valid else Color("#db8b79"))

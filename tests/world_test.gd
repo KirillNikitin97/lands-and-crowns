@@ -126,6 +126,25 @@ func _initialize():
 	old_save.erase("journeys")
 	if not check(fresh_clone.restore(old_save),"migrate version five"): return
 	if not check(fresh.daylight(0.0) < fresh.daylight(1.0) and fresh.weather_kind() == fresh_clone.weather_kind(),"deterministic atmosphere"): return
+	var tutorial_world = World.new(0)
+	for x in range(15,18):
+		if not check(tutorial_world.build(Vector2i(x,16),"road"),"mission one road"): return
+	if not check(tutorial_world.build(Vector2i(16,15),"house") and tutorial_world.build(Vector2i(17,15),"farm"),"mission one construction"): return
+	for i in range(240):
+		tutorial_world.step()
+		if tutorial_world.mission_won:
+			break
+	if not check(tutorial_world.mission_won,"mission one actual victory"): return
+	var bread_world = World.new(1)
+	for x in range(15,20):
+		if not check(bread_world.build(Vector2i(x,16),"road"),"mission two road"): return
+	for spec in [[Vector2i(16,15),"garden"],[Vector2i(17,15),"farm"],[Vector2i(18,15),"mill"],[Vector2i(19,15),"bakery"]]:
+		if not check(bread_world.build(spec[0],spec[1]),"mission two construction"): return
+	for i in range(900):
+		bread_world.step()
+		if bread_world.mission_won:
+			break
+	if not check(bread_world.mission_won,"mission two actual victory"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
