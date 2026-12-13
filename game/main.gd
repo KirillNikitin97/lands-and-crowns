@@ -44,6 +44,12 @@ var sound: Node
 var audio_window: Window
 var report_window: Window
 var report_text: RichTextLabel
+var tutorial_label: Label
+var tutorial_button: Button
+var tutorial_enabled = true
+var minimap_dirty = true
+var minimap_world_id = -1
+var minimap_buildings = -1
 const CATEGORIES = {
 	"Все здания": [],
 	"Инфраструктура":["road","bridge","house","warehouse","market"],
@@ -165,6 +171,27 @@ func _make_ui():
 	campaign = Label.new()
 	campaign.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mission.add_child(campaign)
+	var tutorial = PanelContainer.new()
+	layer.add_child(tutorial)
+	tutorial.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	tutorial.offset_left = 248
+	tutorial.offset_right = -248
+	tutorial.offset_top = -126
+	tutorial.offset_bottom = -42
+	var tutorial_box = VBoxContainer.new()
+	tutorial.add_child(tutorial_box)
+	tutorial_label = Label.new()
+	tutorial_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tutorial_box.add_child(tutorial_label)
+	tutorial_button = Button.new()
+	tutorial_button.text = "Показать следующий шаг"
+	tutorial_button.pressed.connect(_tutorial_select)
+	tutorial_box.add_child(tutorial_button)
+	var toggle = CheckButton.new()
+	toggle.text = "Подсказки"
+	toggle.button_pressed = true
+	toggle.toggled.connect(func(value): tutorial_enabled = value; _refresh())
+	column.add_child(toggle)
 	var overview = PanelContainer.new()
 	layer.add_child(overview)
 	overview.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
@@ -234,6 +261,7 @@ func _refresh():
 		if trade_panel.visible and trade_note != "":
 			status.text += "\n" + trade_note
 	_update_minimap()
+	_update_tutorial()
 
 func _trade(buying: bool):
 	var good: String = World.GOODS[trade_good.selected]
@@ -249,6 +277,13 @@ func _recruit():
 	_refresh()
 
 func _update_minimap():
+	var identity = world.get_instance_id()
+	if not minimap_dirty and minimap_world_id == identity and minimap_buildings == world.buildings.size():
+		_update_marker()
+		return
+	minimap_dirty = false
+	minimap_world_id = identity
+	minimap_buildings = world.buildings.size()
 	var image = Image.create(World.SIZE,World.SIZE,false,Image.FORMAT_RGB8)
 	var colors = {"grass":Color("#778b4d"),"forest":Color("#344f32"),"rock":Color("#97978a"),"water":Color("#51889f")}
 	for p in world.terrain:
@@ -277,6 +312,7 @@ func _save():
 func _load():
 	inspected = Vector2i(-1,-1)
 	if world.load_game():
+		minimap_dirty = true
 		elapsed = 0.0
 		speed = 0
 		recorded_victory = false
@@ -317,6 +353,7 @@ func _unhandled_input(event):
 				var placed = world.build(p,selected)
 				status.text = "Размещено." if placed else "Здесь нельзя строить или не хватает ресурсов."
 				if placed:
+					minimap_dirty = true
 					sound.play_effect("build")
 			_refresh()
 	if event is InputEventMouseMotion:
@@ -362,10 +399,23 @@ func _shape(center: Vector2, points: Array, color: Color):
 		vertices.append(center + p*zoom_level)
 	draw_colored_polygon(vertices,color)
 
+func _visible_cells() -> Rect2i:
+	var r = get_viewport_rect().grow(120*zoom_level)
+	var corners = [unproject(r.position),unproject(Vector2(r.end.x,r.position.y)),unproject(r.end),unproject(Vector2(r.position.x,r.end.y))]
+	var low = Vector2i(World.SIZE,World.SIZE)
+	var high = Vector2i.ZERO
+	for cell in corners:
+		low = Vector2i(mini(low.x,cell.x),mini(low.y,cell.y))
+		high = Vector2i(maxi(high.x,cell.x),maxi(high.y,cell.y))
+	low = Vector2i(clampi(low.x-2,0,World.SIZE),clampi(low.y-2,0,World.SIZE))
+	high = Vector2i(clampi(high.x+3,0,World.SIZE),clampi(high.y+3,0,World.SIZE))
+	return Rect2i(low,Vector2i(maxi(0,high.x-low.x),maxi(0,high.y-low.y)))
+
 func _draw():
 	draw_rect(get_viewport_rect(),Color("#283429"))
-	for y in range(World.SIZE):
-		for x in range(World.SIZE):
+	var bounds = _visible_cells()
+	for y in range(bounds.position.y,bounds.end.y):
+		for x in range(bounds.position.x,bounds.end.x):
 			var p = Vector2i(x,y)
 			var c = project(Vector2(p))
 			if not get_viewport_rect().grow(100*zoom_level).has_point(c):
@@ -395,10 +445,10 @@ func _draw():
 				_draw_road(c,p)
 			if p == hover:
 				_diamond(c,Color("#a8cc75") if world.can_build(p,selected) else Color("#bc7771"))
-	for depth in range(World.SIZE*2-1):
-		for x in range(World.SIZE):
+	for depth in range(bounds.position.x+bounds.position.y,bounds.end.x+bounds.end.y):
+		for x in range(bounds.position.x,bounds.end.x):
 			var y = depth-x
-			if y < 0 or y >= World.SIZE:
+			if y < bounds.position.y or y >= bounds.end.y:
 				continue
 			var p = Vector2i(x,y)
 			var c = project(Vector2(p))
@@ -428,6 +478,7 @@ func _draw():
 		_draw_person(trip,palette,false,person.id,person.role == "builder")
 	for carrier in world.carriers:
 		_draw_person(carrier,Color("#466786"),not carrier.job.is_empty() and carrier.job.loaded,carrier.id,false)
+	_draw_atmosphere()
 
 func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: bool):
 	var position_on_map = Vector2(unit.prev).lerp(Vector2(unit.pos),clampf(elapsed/2.0,0.0,1.0))
@@ -739,3 +790,48 @@ func _make_audio_settings():
 	close.text = "Готово"
 	close.pressed.connect(func(): audio_window.hide())
 	column.add_child(close)
+
+func _draw_atmosphere():
+	var size = get_viewport_rect().size
+	var light = world.daylight(elapsed/2.0)
+	draw_rect(Rect2(Vector2.ZERO,size),Color(0.10,0.17,0.32,(1.0-light)*0.43))
+	var weather = world.weather_kind()
+	var time = float(world.ticks)*2.0+elapsed
+	if weather == "fog":
+		draw_rect(Rect2(Vector2.ZERO,size),Color(0.78,0.79,0.72,0.13))
+	elif weather in ["rain","snow"]:
+		for i in range(85):
+			var x = fposmod(float(i*97)+time*(22.0 if weather == "snow" else 85.0),size.x)
+			var y = fposmod(float(i*131)+time*(34.0 if weather == "snow" else 380.0),size.y)
+			if weather == "rain":
+				draw_line(Vector2(x,y),Vector2(x-4,y+12),Color(0.75,0.84,0.9,0.31),1.0)
+			else:
+				draw_circle(Vector2(x,y),1.5+float(i%3)*0.3,Color(0.95,0.96,1.0,0.65))
+
+func _tutorial_step() -> Dictionary:
+	if world.mission_id != 0 or world.mission_won:
+		return {}
+	if world._count_completed("road") < 1:
+		return {"kind":"road","text":"Шаг 1. Проложите дорогу от ратуши. Дороги соединяют поселение и производства."}
+	if not world.buildings.values().has("house"):
+		return {"kind":"house","text":"Шаг 2. Разместите дом возле дороги. Носильщики привезут доски и камень."}
+	if not world.buildings.values().has("farm"):
+		return {"kind":"farm","text":"Шаг 3. Разместите ферму возле дороги. Она будет выращивать зерно."}
+	if world._count_completed("house") == 0 or world._count_completed("farm") == 0:
+		return {"kind":"road","text":"Шаг 4. Проверьте соединение зданий с ратушей и дождитесь завершения строительства. Можно ускорить время."}
+	return {}
+
+func _update_tutorial():
+	var step = _tutorial_step()
+	var panel = tutorial_label.get_parent().get_parent()
+	panel.visible = tutorial_enabled and not step.is_empty()
+	if panel.visible:
+		tutorial_label.text = step.text
+
+func _tutorial_select():
+	var step = _tutorial_step()
+	if step.is_empty():
+		return
+	category.select(0)
+	_populate_catalog(0)
+	_select(step.kind)

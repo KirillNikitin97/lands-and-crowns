@@ -1,7 +1,7 @@
 extends RefCounted
 
 const Mission = preload("res://game/missions.gd")
-const SIZE = 64
+const SIZE = 128
 const TRADE_PRICES = {"bread":3,"fish":3,"vegetables":2,"meat":4,"flour":2,"grain":1,"wood":3,"stone":3,"logs":1,"pigs":3,"wool":2,"cloth":5,"clay":1,"bricks":4,"apples":3,"honey":5,"milk":3,"cheese":5,"pots":4,"clothes":6}
 const LOT = 6
 const HALL = Vector2i(15,15)
@@ -111,6 +111,7 @@ func _init(id: int = -1):
 		residents.append({"id":i+1,"role":"carrier" if i < 3 else "idle","workplace":HALL})
 	for i in range(3):
 		carriers.append({"id":i+1,"pos":HALL,"prev":HALL,"path":[],"job":{}})
+	_assign_workers()
 
 func _terrain_for(id: int) -> Dictionary:
 	var terrain_data = {}
@@ -128,9 +129,9 @@ func _terrain_for(id: int) -> Dictionary:
 			elif y < 5 and x > 12 and x < 23 and rng.randf() < 0.55:
 				kind = "rock"
 			terrain_data[p] = kind
-	# Keep the original 32x32 terrain intact for older save files.
-	for y in range(SIZE):
-		for x in range(SIZE):
+	# Preserve the exact old 64x64 generation and RNG order.
+	for y in range(64):
+		for x in range(64):
 			var p = Vector2i(x,y)
 			if terrain_data.has(p):
 				continue
@@ -146,8 +147,8 @@ func _terrain_for(id: int) -> Dictionary:
 	if id >= 0:
 		# Distinct seeds and resource belts, with a clear starting zone.
 		rng.seed = 91117+id*1733
-		for y in range(SIZE):
-			for x in range(SIZE):
+		for y in range(64):
+			for x in range(64):
 				var p = Vector2i(x,y)
 				if abs(x-15) <= 4 and abs(y-15) <= 4:
 					terrain_data[p] = "grass"
@@ -160,6 +161,23 @@ func _terrain_for(id: int) -> Dictionary:
 		for i in range(4):
 			terrain_data[Vector2i(10-id%2,13+i)] = "forest"
 			terrain_data[Vector2i(13+i,10-id%2)] = "rock"
+	# Independent extension: old save coordinates keep their original terrain.
+	rng.seed = 181331+id*1733
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var p = Vector2i(x,y)
+			if terrain_data.has(p):
+				continue
+			var river_x = 25+int(round(sin(y*0.3)*2))
+			var second_river = 92+int(round(sin(y*0.12)*5))
+			var kind = "grass"
+			if abs(x-river_x) <= 1 or abs(x-second_river) <= 1:
+				kind = "water"
+			elif (x < 12 or x > 110 or y > 94 or (x > 70 and y < 22)) and rng.randf() < 0.6:
+				kind = "forest"
+			elif (y > 115 or (x > 70 and y > 65 and y < 80)) and rng.randf() < 0.45:
+				kind = "rock"
+			terrain_data[p] = kind
 	return terrain_data
 
 func is_storage(p: Vector2i) -> bool:
@@ -528,6 +546,19 @@ func _count_completed(kind: String) -> int:
 		if buildings[p] == kind and not sites.has(p) and not route(HALL,p).is_empty():
 			count += 1
 	return count
+
+func weather_kind() -> String:
+	# Deterministic: a saved game always resumes the same weather.
+	var roll = (day*37+maxi(mission_id,0)*19)%11
+	if roll < 3:
+		return "snow" if mission_id >= 0 and season_index() == 3 else "rain"
+	if roll == 3:
+		return "fog"
+	return "clear"
+
+func daylight(tick_fraction: float = 0.0) -> float:
+	var hour = fposmod(float(ticks)+clampf(tick_fraction,0,1),8.0)/8.0
+	return 0.42+0.58*maxf(0.0,sin(hour*TAU))
 
 func season_index() -> int:
 	return Mission.season(day)

@@ -117,6 +117,15 @@ func _initialize():
 	travel.step()
 	travel_clone.step()
 	if not check(travel.worker_arrived(destination) and travel.produced.vegetables > 0 and travel_clone.snapshot() == travel.snapshot(),"worker arrives and produces"): return
+	var fresh = World.new(0)
+	var fresh_clone = World.new()
+	if not check(fresh_clone.restore(fresh.snapshot()) and fresh_clone.snapshot() == fresh.snapshot(),"fresh save before first tick"): return
+	if not check(World.SIZE == 128 and fresh.terrain.size() == 16384,"expanded map"): return
+	var old_save = fresh.snapshot()
+	old_save.version = 5
+	old_save.erase("journeys")
+	if not check(fresh_clone.restore(old_save),"migrate version five"): return
+	if not check(fresh.daylight(0.0) < fresh.daylight(1.0) and fresh.weather_kind() == fresh_clone.weather_kind(),"deterministic atmosphere"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
