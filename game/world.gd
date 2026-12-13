@@ -59,6 +59,7 @@ var carriers: Array[Dictionary] = []
 var sites = {}
 var residents: Array[Dictionary] = []
 var workers = {}
+var journeys = {}
 var produced = {}
 var consumed = {}
 var gold = 60
@@ -348,10 +349,11 @@ func step():
 			carrier.pos = carrier.path.pop_front()
 		_arrive(carrier)
 	_assign_workers()
+	_move_workers()
 	_advance_sites()
 	_assign_workers()
 	for p in inventory:
-		if sites.has(p) or not workers.has(p):
+		if sites.has(p) or not worker_arrived(p):
 			continue
 
 		var kind: String = buildings[p]
@@ -412,7 +414,7 @@ func building_status(p: Vector2i) -> String:
 		lines.append("Стройка: %d/3" % site.progress)
 		lines.append("Дерево %d/%d · камень %d/%d" % [inventory[p].get("wood",0),site.wood,inventory[p].get("stone",0),site.stone])
 	elif OUTPUTS.has(kind):
-		lines.append("Работник назначен" if workers.has(p) else "Нет работника")
+		lines.append("Работает" if worker_arrived(p) else ("Работник в пути" if workers.has(p) else "Нет работника"))
 	elif kind in SERVICES:
 		lines.append("Обслуживает жителей" if service_active(p) else "Требуется дорога и работник")
 	elif kind == "market":
@@ -456,11 +458,6 @@ func _materials_ready(p: Vector2i) -> bool:
 	return inventory[p].get("wood",0) >= site.wood and inventory[p].get("stone",0) >= site.stone
 
 func _assign_workers():
-	workers.clear()
-	for person in residents:
-		if person.role != "carrier":
-			person.role = "idle"
-			person.workplace = HALL
 	var tasks: Array = []
 	for p in sites:
 		if _materials_ready(p) and not route(HALL,p).is_empty():
@@ -468,17 +465,56 @@ func _assign_workers():
 	for p in buildings:
 		if (OUTPUTS.has(buildings[p]) or buildings[p] in SERVICES) and not sites.has(p) and not route(HALL,p).is_empty():
 			tasks.append(p)
+	workers.clear()
+	# Retain a worker at a valid job rather than reassigning every tick.
+	for person in residents:
+		if person.role == "carrier":
+			journeys.erase(person.id)
+			continue
+		var p: Vector2i = person.workplace
+		if person.role != "idle" and p in tasks and not workers.has(p):
+			workers[p] = person.id
+			person.role = "builder" if sites.has(p) else buildings[p]
+		else:
+			person.role = "idle"
+			person.workplace = HALL
 	for p in tasks:
+		if workers.has(p):
+			continue
 		for person in residents:
 			if person.role == "idle":
 				person.role = "builder" if sites.has(p) else buildings[p]
 				person.workplace = p
 				workers[p] = person.id
 				break
+	for person in residents:
+		if person.role == "carrier":
+			continue
+		var id: int = person.id
+		var destination: Vector2i = person.workplace
+		if not journeys.has(id):
+			journeys[id] = {"pos":HALL,"prev":HALL,"target":HALL,"path":[]}
+		var trip: Dictionary = journeys[id]
+		if trip.target != destination:
+			trip.target = destination
+			trip.path = route(trip.pos,destination).slice(1)
+
+func _move_workers():
+	for id in journeys:
+		var trip: Dictionary = journeys[id]
+		trip.prev = trip.pos
+		if not trip.path.is_empty():
+			trip.pos = trip.path.pop_front()
+
+func worker_arrived(p: Vector2i) -> bool:
+	if not workers.has(p):
+		return false
+	var id: int = workers[p]
+	return journeys.has(id) and journeys[id].pos == p and journeys[id].path.is_empty()
 
 func _advance_sites():
 	for p in sites.keys():
-		if not workers.has(p) or not _materials_ready(p):
+		if not worker_arrived(p) or not _materials_ready(p):
 			continue
 		sites[p].progress += 1
 		if sites[p].progress >= 3:
@@ -549,10 +585,10 @@ func campaign_text() -> String:
 	return goal.title + "\n" + goal.description + "\n" + progress
 
 func snapshot() -> Dictionary:
-	return {"version":5,"produced":produced.duplicate(true),"consumed":consumed.duplicate(true),"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
+	return {"version":6,"journeys":journeys.duplicate(true),"produced":produced.duplicate(true),"consumed":consumed.duplicate(true),"mission_id":mission_id,"mission_won":mission_won,"victory_day":victory_day,"winter_streak":winter_streak,"winter_record":winter_record,"gold":gold,"exports":exports,"imports":imports,"orders":orders.duplicate(true),"desired_carriers":desired_carriers,"buildings":buildings.duplicate(true),"inventory":inventory.duplicate(true),"sites":sites.duplicate(true),"carriers":carriers.duplicate(true),"residents":residents.duplicate(true),"delivered":delivered.duplicate(true),"population":population,"day":day,"ticks":ticks,"hungry_days":hungry_days,"campaign_stage":campaign_stage}
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version") not in [1,2,3,4,5]:
+	if data.get("version") not in [1,2,3,4,5,6]:
 		return false
 	var restored_id = -1
 	if data.get("version") >= 4:
@@ -619,13 +655,27 @@ func restore(data: Dictionary) -> bool:
 		for p in data.orders:
 			if data.buildings.get(p) != "market" or data.sites.has(p) or not data.orders[p] is Dictionary or data.orders[p].get("good") not in GOODS:
 				return false
-	if data.get("version") == 5:
+	if data.get("version") >= 5:
 		for field in ["produced","consumed"]:
 			if not data.get(field) is Dictionary:
 				return false
 			for good in GOODS:
 				if not data[field].get(good) is int or data[field][good] < 0:
 					return false
+	if data.get("version") == 6:
+		if not data.get("journeys") is Dictionary:
+			return false
+		for id in data.journeys:
+			var trip = data.journeys[id]
+			if not id is int or id < 1 or id > data.population or not trip is Dictionary or not trip.get("path") is Array:
+				return false
+			for field in ["pos","prev","target"]:
+				if not data.buildings.has(trip.get(field)):
+					return false
+			for cell in trip.path:
+				if not data.buildings.has(cell):
+					return false
+	journeys = data.get("journeys",{}).duplicate(true)
 	produced = data.get("produced",{}).duplicate(true)
 	consumed = data.get("consumed",{}).duplicate(true)
 	for good in GOODS:
@@ -738,12 +788,13 @@ func _recruit_carrier():
 	for person in residents:
 		if person.role == "idle":
 			person.role = "carrier"
+			journeys.erase(person.id)
 			person.workplace = HALL
 			carriers.append({"id":person.id,"pos":HALL,"prev":HALL,"path":[],"job":{}})
 			return
 
 func service_active(p: Vector2i) -> bool:
-	return buildings.get(p,"") in SERVICES and not sites.has(p) and workers.has(p) and not route(HALL,p).is_empty()
+	return buildings.get(p,"") in SERVICES and not sites.has(p) and worker_arrived(p) and not route(HALL,p).is_empty()
 
 func service_coverage() -> Dictionary:
 	var coverage = {}

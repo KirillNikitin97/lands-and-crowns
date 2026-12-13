@@ -1,6 +1,7 @@
 extends Node2D
 
 const World = preload("res://game/world.gd")
+const Sound = preload("res://game/sound.gd")
 const Mission = preload("res://game/missions.gd")
 const HALF_W = 32.0
 const HALF_H = 16.0
@@ -39,6 +40,8 @@ var mission_start: Button
 var mission_progress = 0
 var next_mission: Button
 var recorded_victory = false
+var sound: Node
+var audio_window: Window
 var report_window: Window
 var report_text: RichTextLabel
 const CATEGORIES = {
@@ -54,11 +57,14 @@ const CATEGORIES = {
 func _ready():
 	pan = get_viewport_rect().size * 0.5
 	pan.y -= 32 * HALF_H
+	sound = Sound.new()
+	add_child(sound)
 	_load_progress()
 	_load_art()
 	_make_ui()
 	_make_menu()
 	_make_report()
+	_make_audio_settings()
 	_refresh()
 	_show_menu()
 
@@ -211,6 +217,7 @@ func _refresh():
 	hint.text = "Выбрано: " + World.DEFINITIONS[selected].name + "\nСоединяйте производства дорогами. Носильщиков: %d" % world.carriers.size()
 	if world.mission_id >= 0 and world.mission_won and not recorded_victory:
 		recorded_victory = true
+		sound.play_effect("victory")
 		_record_progress()
 	next_mission.visible = world.mission_won and world.mission_id >= 0 and world.mission_id < Mission.LIST.size()-1
 	campaign.text = world.season_name() + " · " + world.campaign_text() + "\nЖильё: %d/%d · свободные: %d\n%s" % [world.population,world.housing_capacity(),world.idle_count(),"Голод: %d дн." % world.hungry_days if world.hungry_days > 0 else "Продовольствие: в норме"]
@@ -230,7 +237,10 @@ func _refresh():
 
 func _trade(buying: bool):
 	var good: String = World.GOODS[trade_good.selected]
-	trade_note = "Заказ принят." if world.trade(inspected,good,buying) else "Недостаточно товара, золота или рынок занят."
+	var accepted = world.trade(inspected,good,buying)
+	trade_note = "Заказ принят." if accepted else "Недостаточно товара, золота или рынок занят."
+	if accepted:
+		sound.play_effect("trade")
 	_refresh()
 
 func _recruit():
@@ -304,7 +314,10 @@ func _unhandled_input(event):
 			inspected = p
 			trade_note = ""
 			if not world.buildings.has(p):
-				status.text = "Размещено." if world.build(p,selected) else "Здесь нельзя строить или не хватает ресурсов."
+				var placed = world.build(p,selected)
+				status.text = "Размещено." if placed else "Здесь нельзя строить или не хватает ресурсов."
+				if placed:
+					sound.play_effect("build")
 			_refresh()
 	if event is InputEventMouseMotion:
 		if dragging:
@@ -327,7 +340,13 @@ func _process(delta):
 	elapsed += delta * speed
 	while elapsed >= 2.0:
 		elapsed -= 2.0
+		var unfinished = world.sites.size()
+		var previous_output = world.produced.get("wood",0)+world.produced.get("stone",0)+world.produced.get("bricks",0)
 		world.step()
+		if world.sites.size() < unfinished:
+			sound.play_effect("finish")
+		elif world.ticks % 4 == 0 and world.produced.get("wood",0)+world.produced.get("stone",0)+world.produced.get("bricks",0) > previous_output:
+			sound.play_effect("craft")
 		_refresh()
 	if speed > 0:
 		queue_redraw()
@@ -396,20 +415,40 @@ func _draw():
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(30,4)*zoom_level),Color("#503e2b"))
 				draw_rect(Rect2(c+Vector2(-15,8)*zoom_level,Vector2(10*world.sites[p].progress,4)*zoom_level),Color("#b1c774"))
 			elif kind != "" and kind not in ["road","bridge"]:
-				_draw_building(c,kind,world.workers.has(p))
+				_draw_building(c,kind,world.worker_arrived(p))
 
-	# Carriers interpolate between the last two simulation cells.
+	# Workers travel and are rendered individually; stationary workers stand beside their jobs.
+	for person in world.residents:
+		if person.role == "carrier" or not world.journeys.has(person.id):
+			continue
+		var trip: Dictionary = world.journeys[person.id]
+		if person.role == "idle" and trip.pos == World.HALL and trip.path.is_empty():
+			continue
+		var palette = Color("#a98a53") if person.role == "builder" else Color("#729068")
+		_draw_person(trip,palette,false,person.id,person.role == "builder")
 	for carrier in world.carriers:
-		var position_on_map = Vector2(carrier.prev).lerp(Vector2(carrier.pos),clampf(elapsed/2.0,0.0,1.0))
-		var c = project(position_on_map)
-		draw_circle(c,4*zoom_level,Color("#4c4734"))
-		var stride = sin(elapsed*TAU*2.0)*3.0 if carrier.pos != carrier.prev else 0.0
-		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
-		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(-stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
-		draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(0,-12)*zoom_level,Color("#466786"),5*zoom_level)
-		draw_circle(c+Vector2(0,-15)*zoom_level,3.5*zoom_level,Color("#e4c29a"))
-		if not carrier.job.is_empty() and carrier.job.loaded:
-			draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
+		_draw_person(carrier,Color("#466786"),not carrier.job.is_empty() and carrier.job.loaded,carrier.id,false)
+
+func _draw_person(unit: Dictionary,coat: Color,loaded: bool,id: int,builder: bool):
+	var position_on_map = Vector2(unit.prev).lerp(Vector2(unit.pos),clampf(elapsed/2.0,0.0,1.0))
+	var c = project(position_on_map)+Vector2((id%3-1)*4,4+id%2*3)*zoom_level
+	if not get_viewport_rect().grow(30).has_point(c):
+		return
+	var moving = unit.pos != unit.prev
+	var phase = sin(elapsed*TAU*2.0)
+	var stride = phase*3.0 if moving else 0.0
+	var arm = phase*3.0 if moving or builder else 0.0
+	draw_circle(c,4*zoom_level,Color(0.1,0.12,0.09,0.4))
+	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
+	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(-stride,1)*zoom_level,Color("#4b3b2d"),2*zoom_level)
+	draw_line(c+Vector2(0,-5)*zoom_level,c+Vector2(0,-12)*zoom_level,coat,5*zoom_level)
+	draw_line(c+Vector2(0,-11)*zoom_level,c+Vector2(4,-8+arm)*zoom_level,coat.lightened(0.2),2*zoom_level)
+	draw_circle(c+Vector2(0,-15)*zoom_level,3.5*zoom_level,Color("#e4c29a"))
+	if loaded:
+		draw_rect(Rect2(c+Vector2(3,-11)*zoom_level,Vector2(7,7)*zoom_level),Color("#cba36c"))
+	if builder:
+		draw_line(c+Vector2(4,-8+arm)*zoom_level,c+Vector2(7,-14+arm)*zoom_level,Color("#785a3c"),2*zoom_level)
+		draw_line(c+Vector2(4,-14+arm)*zoom_level,c+Vector2(10,-14+arm)*zoom_level,Color("#858781"),3*zoom_level)
 
 func _load_art():
 	for kind in World.DEFINITIONS:
@@ -554,7 +593,7 @@ func _make_menu():
 	mission_start.pressed.connect(_start_selected)
 	column.add_child(mission_start)
 	_update_mission_select()
-	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Выйти"]:
+	for option in ["Продолжить игру","Свободная игра","Загрузить сохранение","Настройки звука","Выйти"]:
 		var button = Button.new()
 		button.text = option
 		button.custom_minimum_size.y = 44
@@ -594,6 +633,8 @@ func _menu_action(option: String):
 		"Загрузить сохранение":
 			_hide_menu()
 			_load()
+		"Настройки звука":
+			audio_window.popup_centered()
 		"Выйти":
 			get_tree().quit()
 
@@ -668,3 +709,33 @@ func _make_report():
 func _show_report():
 	report_text.text = world.economy_report()
 	report_window.popup_centered()
+
+func _make_audio_settings():
+	audio_window = Window.new()
+	audio_window.title = "Настройки звука"
+	audio_window.size = Vector2i(430,270)
+	audio_window.visible = false
+	audio_window.close_requested.connect(func(): audio_window.hide())
+	add_child(audio_window)
+	var column = VBoxContainer.new()
+	audio_window.add_child(column)
+	column.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	column.offset_left = 20
+	column.offset_right = -20
+	column.offset_top = 16
+	column.offset_bottom = -16
+	for item in [["Музыка","music",sound.volume_music],["Звуки действий","effects",sound.volume_effects],["Природа","ambience",sound.volume_ambience]]:
+		var label = Label.new()
+		label.text = item[0]
+		column.add_child(label)
+		var slider = HSlider.new()
+		slider.min_value = 0
+		slider.max_value = 100
+		slider.step = 1
+		slider.value = item[2]
+		slider.value_changed.connect(sound.set_volume.bind(item[1]))
+		column.add_child(slider)
+	var close = Button.new()
+	close.text = "Готово"
+	close.pressed.connect(func(): audio_window.hide())
+	column.add_child(close)

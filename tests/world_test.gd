@@ -103,6 +103,20 @@ func _initialize():
 	town._assign_workers()
 	var town_clone = World.new()
 	if not check(town_clone.restore(town.snapshot()) and town_clone.snapshot() == town.snapshot(),"service and statistics save"): return
+	var travel = World.new()
+	var destination = Vector2i(16,16)
+	travel.buildings[Vector2i(15,16)] = "road"
+	travel.buildings[destination] = "garden"
+	travel.inventory[destination] = {}
+	travel._assign_workers()
+	if not check(travel.workers.has(destination) and not travel.worker_arrived(destination),"worker not teleported"): return
+	travel.step()
+	if not check(travel.produced.vegetables == 0,"no production on the way"): return
+	var travel_clone = World.new()
+	if not check(travel_clone.restore(travel.snapshot()) and travel_clone.snapshot() == travel.snapshot(),"save worker en route"): return
+	travel.step()
+	travel_clone.step()
+	if not check(travel.worker_arrived(destination) and travel.produced.vegetables > 0 and travel_clone.snapshot() == travel.snapshot(),"worker arrives and produces"): return
 	var saved = w.snapshot()
 	var clone = World.new()
 	if not check(clone.restore(saved), "restore"): return
